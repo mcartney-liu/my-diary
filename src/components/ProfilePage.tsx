@@ -67,7 +67,7 @@ export default function ProfilePage() {
   const [fbType, setFbType] = useState("suggestion");
   const [fbTitle, setFbTitle] = useState("");
   const [fbContent, setFbContent] = useState("");
-  const [fontSetting, setFontSetting] = useState(localStorage.getItem("mydiary_font") || "hand");
+  const [fontSetting, setFontSetting] = useState(localStorage.getItem("mydiary_font") || "mix");
   const [showFontPicker, setShowFontPicker] = useState(false);
   const [showSettings, setShowSettings] = useState(false); // ⭐ 齿轮弹出菜单
   // 设置弹窗
@@ -140,8 +140,16 @@ export default function ProfilePage() {
         setThemeSetting(data.profile.theme);
       }
       // 如果后端存了 font，覆盖 localStorage（换设备同步用）
-      if (data.profile.font && data.profile.font !== fontSetting) {
-        setFontSetting(data.profile.font);
+      // ⚠️ 数据库 font 列默认值是 'hand'：老用户没手动选过也会是 hand。
+      //    UI 优化后默认改成 mix（日记手写、界面无衬线），这里一次性把「默认的 hand」迁到 mix；
+      //    之后用户自己再选 hand，就按用户的来（mydiary.font.migrated=v1 标记只迁一次）
+      let font = data.profile.font;
+      if (font === "hand" && localStorage.getItem("mydiary.font.migrated") !== "v1") {
+        font = "mix"; patchProfile({ font: "mix" }).catch(() => {});
+      }
+      try { localStorage.setItem("mydiary.font.migrated", "v1"); } catch {}
+      if (font && font !== fontSetting) {
+        setFontSetting(font);
       }
     }
   }, [data]);
@@ -358,7 +366,7 @@ export default function ProfilePage() {
                     <span>🖋️</span>
                     <span className="flex-1 text-left">字体样式</span>
                     <span className="text-xs text-paper-ink2">
-                      {fontSetting === "hand" ? "全手写" : fontSetting === "pen" ? "钢笔中文" : "系统默认"}
+                      {fontSetting === "mix" ? "日记手写" : fontSetting === "hand" ? "全手写" : fontSetting === "pen" ? "钢笔中文" : "系统默认"}
                     </span>
                     <span className="text-paper-ink3">›</span>
                   </button>
@@ -1267,19 +1275,20 @@ export default function ProfilePage() {
 
             <div className="p-5 space-y-3">
               {[
-                { key: "hand", label: "全手写（推荐）", desc: "中文钢笔 + 英文手写", sample: "MyDiary 2026 ✨ 今天天气不错～" },
+                { key: "mix",  label: "日记手写（推荐）", desc: "日记和小麦用手写，其他地方清楚好读", sample: "MyDiary 2026 ✨ 今天天气不错～" },
+                { key: "hand", label: "全手写", desc: "中文钢笔 + 英文手写，整个界面都是手写", sample: "MyDiary 2026 ✨ 今天天气不错～" },
                 { key: "pen",  label: "钢笔中文",       desc: "中文手写，英文印刷", sample: "MyDiary 2026 ✨ 今天天气不错～" },
                 { key: "sans", label: "系统默认",       desc: "简洁印刷体",       sample: "MyDiary 2026 ✨ 今天天气不错～" },
               ].map(o => {
                 const active = fontSetting === o.key;
                 const fontFamily =
-                  o.key === "hand" ? `"Kalam", "Ma Shan Zheng", "楷体", "KaiTi", system-ui, sans-serif` :
+                  o.key === "hand" || o.key === "mix" ? `"Kalam", "Ma Shan Zheng", "楷体", "KaiTi", system-ui, sans-serif` :
                   o.key === "pen"  ? `"Ma Shan Zheng", "Kalam", "楷体", "KaiTi", system-ui, sans-serif` :
                                      `"PingFang SC", "Microsoft YaHei", system-ui, sans-serif`;
                 return (
                   <button
                     key={o.key}
-                    onClick={() => { setFontSetting(o.key); patchProfile({ font: o.key }); setShowFontPicker(false); }}
+                    onClick={() => { try { localStorage.setItem("mydiary.font.migrated", "v1"); } catch {} setFontSetting(o.key); patchProfile({ font: o.key }); setShowFontPicker(false); }}
                     className={[
                       "w-full text-left p-4 rounded-xl border-2 transition flex items-center gap-4",
                       active

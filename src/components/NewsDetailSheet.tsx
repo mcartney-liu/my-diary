@@ -9,11 +9,13 @@ import { newsDetail, trackNews, type NewsItem } from "../api";
 const detailCache = new Map<string, { points: string[]; relate: string; question: string }>();
 
 export default function NewsDetailSheet({
-  item, open, onClose, onWrite, label,
+  item, open, onClose, onWrite, label, onHide,
 }: {
   item: NewsItem | null;
   open: boolean;
   onClose: () => void;
+  /** 不感兴趣：以后少看这一类（列表里不再放这个按钮） */
+  onHide?: (item: NewsItem) => void;
   /** 弹窗左上角的频道名，比如「🔭 涨知识」；不传就是「📰 今日看点」 */
   label?: string;
   /** 写写看法：带上新闻、要点和小麦的问题去写日记 */
@@ -74,6 +76,15 @@ export default function NewsDetailSheet({
     >
       <div className="px-5 pt-4 pb-5 space-y-4">
         <h3 className="text-[17px] font-semibold text-paper-ink leading-relaxed">{full}</h3>
+        {/* 小麦的一句点评 + 不感兴趣（原来在列表里，列表精简后挪到这里） */}
+        {(item.say || onHide) && (
+          <div className="-mt-1 flex items-center gap-3">
+            {item.say ? <span className="font-story flex-1 min-w-0 text-[15px] text-paper-ink2">🌾 {item.say}</span> : <span className="flex-1" />}
+            {onHide && item.tag && (
+              <button type="button" onClick={() => onHide(item)} className="tap-area shrink-0 text-xs text-paper-ink3 hover:text-paper-ink">不感兴趣</button>
+            )}
+          </div>
+        )}
         {/* 来源只给了标题（如 60s）：说一声，免得以为是加载失败 */}
         {plainLen < 40 && !item.image && (
           <p className="-mt-2 text-[11px] text-paper-ink3">这条来源只提供了标题，暂时没有更多内容{item.link ? "，可以去原文看看" : ""}</p>
@@ -108,7 +119,7 @@ export default function NewsDetailSheet({
           {loading && !data ? (
             <div className="h-3.5 w-4/5 rounded bg-amber-100/70 animate-pulse" />
           ) : (
-            <p className="text-sm text-paper-ink leading-relaxed">{data?.relate || item.say || "小麦这会儿没想好，你怎么看？"}</p>
+            <p className="font-story text-[15px] text-paper-ink leading-relaxed">{data?.relate || item.say || "小麦这会儿没想好，你怎么看？"}</p>
           )}
           {data?.question && (
             <button type="button" onClick={() => onWrite(item, { points: data.points || [], question: data.question })}
@@ -119,7 +130,7 @@ export default function NewsDetailSheet({
         </section>
 
         {data?.points?.length ? (
-          <p className="text-[10px] text-paper-ink3 leading-relaxed">
+          <p className="text-xs text-paper-ink3 leading-relaxed">
             要点由小麦根据来源提供的摘要整理，可能有遗漏，以原文为准。
           </p>
         ) : null}

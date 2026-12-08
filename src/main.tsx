@@ -7,8 +7,14 @@ import "./index.css";
 
 // 🖋️ 启动时立即恢复用户选择的字体（避免首屏闪烁）
 // ⚠️ 必须同时设 html 和 body — Tailwind preflight 会给 html 注入 PingFang SC 覆盖手写字体
-const savedFont = localStorage.getItem("mydiary_font");
-if (savedFont && ["hand", "pen", "sans"].includes(savedFont)) {
+// UI 优化：默认从「全手写」改成「日记手写」(mix)。老设备上存的 hand 多半是当年的默认值，迁一次；
+// 之后用户在「我的 → 字体」里再选全手写就按用户的（标记 mydiary.font.migrated=v1，和 ProfilePage 共用）
+let savedFont = localStorage.getItem("mydiary_font");
+if (savedFont === "hand" && localStorage.getItem("mydiary.font.migrated") !== "v1") {
+  savedFont = "mix";
+  try { localStorage.setItem("mydiary_font", "mix"); } catch { /* ignore */ }
+}
+if (savedFont && ["mix", "hand", "pen", "sans"].includes(savedFont)) {
   document.documentElement.setAttribute("data-font", savedFont);
   document.body.setAttribute("data-font", savedFont);
 }

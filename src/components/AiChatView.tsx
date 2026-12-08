@@ -1083,7 +1083,7 @@ export default function AiChatView() {
               className={`max-w-full min-w-[3rem] rounded-2xl px-4 py-2.5 text-sm leading-relaxed break-words ${
                 m.role === "user"
                   ? "bg-paper-ink text-paper-bg rounded-br-md whitespace-pre-wrap"
-                  : "bg-paper-card border border-paper-line/70 shadow-card text-paper-ink rounded-bl-md"
+                  : "font-story text-[15px] bg-paper-card border border-paper-line/70 shadow-card text-paper-ink rounded-bl-md"
               }`}
             >
               {m.streaming && !m.content

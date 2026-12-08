@@ -149,7 +149,7 @@ function XiaomaiReply({ diary }: { diary: Diary }) {
   return (
     <div className="mt-3 flex items-start gap-2">
       <Xiaomai mood="happy" size={30} className="shrink-0" />
-      <div className="flex-1 rounded-2xl rounded-tl-md bg-amber-50 border border-amber-100 px-3 py-2 text-sm text-paper-ink leading-relaxed animate-pop-in">
+      <div className="font-story flex-1 rounded-2xl rounded-tl-md bg-amber-50 border border-amber-100 px-3 py-2 text-[15px] text-paper-ink leading-relaxed animate-pop-in">
       {data.reply}
       {data.ref && (
         <button
@@ -446,11 +446,33 @@ export default function TodayPage({ diaries }: Props) {
       </header>
 
       <main className="max-w-xl mx-auto px-4 pt-5 space-y-4">
+        {/* 🌱 新用户：第一次打开只看到这些——小麦的欢迎 + 写第一篇（其余卡片写了以后再陆续出现） */}
+        {isNewUser && (
+          <section className="rounded-3xl bg-gradient-to-br from-amber-50 to-paper-card border border-amber-100 shadow-card px-5 py-5">
+            <div className="flex items-center gap-3">
+              <Xiaomai mood="cheer" size={60} />
+              <div className="min-w-0">
+                <div className="font-story text-lg font-semibold text-paper-ink">你好，我是小麦 🌾</div>
+                <div className="text-sm text-paper-ink2 mt-0.5">陪你把每一天记下来</div>
+              </div>
+            </div>
+            <ul className="mt-4 space-y-2 text-sm text-paper-ink2">
+              <li>✍️ 写下今天，我会马上回你一句</li>
+              <li>👥 写得多了，我会记住你身边的人和去过的地方</li>
+              <li>💬 想不起哪天发生了什么，随时问我</li>
+            </ul>
+            <div className="mt-4 flex items-center gap-2">
+              <button id="tour-today-write" type="button" onClick={() => nav("/editor")} className="btn-primary flex-1 !h-11 !text-[15px]">✏️ 写第一篇</button>
+            </div>
+            <p className="mt-2.5 text-xs text-paper-ink3 text-center">不想打字？点底部 🎙️ 说两句，也算一篇</p>
+          </section>
+        )}
+
         {/* 🌾 小麦的一句话 */}
-        {showTopNote && (
+        {showTopNote && !isNewUser && (
           <div className="flex items-start gap-2.5">
             <Xiaomai mood={moodFor({ hour, streak })} size={44} className="shrink-0 -mt-1" />
-            <div className="flex-1 rounded-2xl rounded-tl-md bg-amber-50 border border-amber-100 px-3.5 py-2.5 text-sm text-paper-ink leading-relaxed shadow-sm animate-pop-in">
+            <div className="font-story flex-1 rounded-2xl rounded-tl-md bg-amber-50 border border-amber-100 px-3.5 py-2.5 text-[15px] text-paper-ink leading-relaxed shadow-sm animate-pop-in">
               {note}
             </div>
           </div>
@@ -474,8 +496,8 @@ export default function TodayPage({ diaries }: Props) {
           </div>
         )}
 
-        {/* 写入口：最显眼 */}
-        <section id="tour-today-write" className="rounded-3xl border border-paper-line/70 shadow-card overflow-hidden bg-gradient-to-br from-[#fffaf0] via-paper-card to-[#fdf3e3]">
+        {/* 写入口：最显眼（新用户用上面欢迎卡里的「写第一篇」，这里先不重复） */}
+        {!isNewUser && <section id={isNewUser ? undefined : "tour-today-write"} className="rounded-3xl border border-paper-line/70 shadow-card overflow-hidden bg-gradient-to-br from-[#fffaf0] via-paper-card to-[#fdf3e3]">
           <button type="button" onClick={() => nav("/editor")} className="w-full text-left px-5 pt-5 pb-4 group">
             <div className="flex items-center justify-between gap-3">
               <div>
@@ -502,20 +524,20 @@ export default function TodayPage({ diaries }: Props) {
               ))}
             </div>
           </div>
-        </section>
+        </section>}
 
-        {/* 今日一问（晚上 9 点后还没写，换成「睡前一句」） */}
-        <section className="card px-5 py-4 relative overflow-hidden">
+        {/* 今日一问（晚上 9 点后还没写，换成「睡前一句」）；新用户先不显示 */}
+        {!isNewUser && <section className="card px-5 py-4 relative overflow-hidden">
           <span aria-hidden className="absolute -right-2 -top-6 text-[88px] leading-none text-paper-line/60 select-none">“</span>
           <div className="relative flex items-center justify-between">
             <span className="section-label">{lateNoWrite ? "🌙 睡前一句" : "💭 今日一问"}</span>
             <button type="button" onClick={() => setPromptShift((x) => x + 1)} className="text-[11px] px-2 py-0.5 rounded-full border border-paper-line/70 text-paper-ink2 hover:text-paper-ink hover:bg-paper-surface">🔄 换一个</button>
           </div>
           <button type="button" onClick={() => openEditorWith(nav, { prompt: lateNoWrite ? "今天过得怎么样？" : prompt })} className="relative w-full text-left mt-2">
-            <div className="text-[17px] text-paper-ink leading-relaxed border-l-[3px] border-paper-accent/50 pl-3">{lateNoWrite ? "今天过得怎么样？一句话也行，明天的你会想看到的。" : prompt}</div>
+            <div className="font-story text-[17px] text-paper-ink leading-relaxed border-l-[3px] border-paper-accent/50 pl-3">{lateNoWrite ? "今天过得怎么样？一句话也行，明天的你会想看到的。" : prompt}</div>
             <div className="text-xs text-paper-accent mt-3 font-medium">用这个开始写 ›</div>
           </button>
-        </section>
+        </section>}
 
         {/* 今天的日记 + 小麦的回应 */}
         {todayDiaries.map((d) => {
@@ -531,7 +553,7 @@ export default function TodayPage({ diaries }: Props) {
                   {tpl && <span>{tpl.name}</span>}
                 </div>
                 {d.title && <div className="font-medium text-paper-ink mt-0.5 truncate">{d.title}</div>}
-                {preview && <p className="text-sm text-paper-ink2 mt-1 line-clamp-2">{preview}</p>}
+                {preview && <p className="font-story text-[15px] text-paper-ink2 mt-1 line-clamp-2">{preview}</p>}
               </button>
               <XiaomaiReply diary={d} />
               <LifeLinks diaryId={d.id} prefix="这篇提到了" className="mt-2" />
@@ -610,7 +632,7 @@ export default function TodayPage({ diaries }: Props) {
         )}
 
         {/* 还没有往年日记：告诉用户明年会发生什么（今天写没写都显示，文案不同） */}
-        {otd.length === 0 && (
+        {otd.length === 0 && !isNewUser && (
           <div className="w-full px-4 py-2.5 flex items-center gap-3 rounded-2xl border border-dashed border-paper-line text-xs text-paper-ink3">
             <span className="text-lg shrink-0 opacity-70">🎞️</span>
             <span className="min-w-0"><span className="font-medium text-paper-ink2">On This Day</span> · {written
@@ -622,7 +644,7 @@ export default function TodayPage({ diaries }: Props) {
         {/* 「这一周」已搬到「回忆 → 按时间」最上面（信息架构第 2 批） */}
 
         {/* 🌾 小麦这几天帮你做了什么：新认识、整理好、收藏、记住了、里程碑……（没有动态就不显示） */}
-        <XiaomaiActivityCard />
+        {!isNewUser && <XiaomaiActivityCard />}
 
         {/* 📰 今日看点：默认 3 条，「换一批」看别的；按兴趣 / 心情 / 不感兴趣挑；心情不好时默认收起 */}
         {newsOn && !isNewUser && (lowMood && channel === "news" && !newsOpen ? (
@@ -670,7 +692,14 @@ export default function TodayPage({ diaries }: Props) {
             {channel === "news" && news?.tip ? <div className="mt-1 text-xs text-paper-ink2 leading-relaxed">💭 {news.tip}</div> : null}
             <div className="mt-2">
             {!news ? (
-              <div className="text-xs text-paper-ink2 animate-pulse">加载中…</div>
+              <div className="space-y-4 py-1" aria-label="加载中">
+                {[0, 1, 2].map((k) => (
+                  <div key={k} className="flex gap-3">
+                    <div className="flex-1 space-y-2"><div className="skeleton h-4 w-11/12" /><div className="skeleton h-4 w-3/5" /><div className="skeleton h-3 w-1/4" /></div>
+                    <div className="skeleton w-16 h-16 rounded-xl" />
+                  </div>
+                ))}
+              </div>
             ) : !news.enabled ? (
               <div className="text-xs text-paper-ink2">{channel === "news" ? "新闻功能还没开放，敬请期待～" : "这个频道还在准备中～"}</div>
             ) : newsPicks.length === 0 ? (
@@ -683,7 +712,7 @@ export default function TodayPage({ diaries }: Props) {
                   // 🌙 一句话：大字引用 + 出处，点「用这句开始写」当成今天的写作引子
                   if (channel === "quote") return (
                     <li key={n.title} className="py-3 first:pt-1 last:pb-1">
-                      <p className="text-[15px] text-paper-ink leading-relaxed border-l-[3px] border-indigo-200 pl-3">{n.title}</p>
+                      <p className="font-story text-[16px] text-paper-ink leading-relaxed border-l-[3px] border-indigo-200 pl-3">{n.title}</p>
                       <div className="mt-1.5 flex items-center gap-3 pl-3.5">
                         <span className="flex-1 min-w-0 text-[11px] text-paper-ink3 truncate">—— {n.source}</span>
                         <button type="button" onClick={() => openEditorWith(nav, { body: `「${n.title}」——${n.source}\n\n读到这句，我想到：`, tags: ["一句话"] })}
@@ -692,12 +721,12 @@ export default function TodayPage({ diaries }: Props) {
                     </li>
                   );
                   return (
-                    <li key={n.link || n.title} className="py-2 first:pt-0 last:pb-0">
+                    <li key={n.link || n.title} className="py-3 first:pt-1 last:pb-1">
                       <div className="flex items-start gap-2">
                         <span className={`shrink-0 mt-0.5 text-[10px] px-1.5 py-0.5 rounded-full ${tag.cls}`}>{tag.icon} {n.tag || "社会"}</span>
                         {/* 点标题：弹出详情（小麦划重点 / 和你有什么关系 / 看原文） */}
                         <button type="button" onClick={() => { setNewsDetailItem(n); trackNews(n.id, "open"); }} title={full}
-                          className="flex-1 min-w-0 text-left line-clamp-2 text-sm leading-snug text-paper-ink hover:text-paper-accent">
+                          className="flex-1 min-w-0 text-left line-clamp-2 text-[15px] leading-snug text-paper-ink hover:text-paper-accent py-0.5">
                           {n.isNew && !newsDay ? <span className="mr-1 align-middle text-[9px] px-1 py-px rounded bg-rose-500 text-white">新</span> : null}
                           {n.title}
                           {n.summary ? <span className="ml-1 text-[11px] text-paper-ink3">›</span> : null}
@@ -707,20 +736,12 @@ export default function TodayPage({ diaries }: Props) {
                           <SafeImg src={n.image} className="w-16 h-16 rounded-xl object-cover bg-paper-surface" />
                         </button>
                       </div>
+                      {/* 列表只留：标签 + 标题 + 图 + 时间（小麦点评、不感兴趣、写写看法都在详情里） */}
                       {(n.ts || n.source) && (
-                        <div className="mt-0.5 pl-0.5 text-[10px] text-paper-ink3 truncate">
+                        <div className="mt-1 pl-0.5 text-xs text-paper-ink3 truncate">
                           {[newsTime(n.ts, channel), n.source].filter(Boolean).join(" · ")}
                         </div>
                       )}
-                      <div className="mt-1 flex items-center gap-3 pl-0.5">
-                        {n.say ? <span className="flex-1 min-w-0 text-xs text-paper-ink2 truncate">🌾 {n.say}</span> : <span className="flex-1" />}
-                        {(
-                          <button type="button" onClick={() => { hideTag(n.tag || "社会"); toast(`以后少给你看「${n.tag || "社会"}」类内容`, "ok"); }}
-                            className="shrink-0 text-[11px] text-paper-ink3 hover:text-paper-ink">不感兴趣</button>
-                        )}
-                        <button type="button" onClick={() => writeAboutNews(n)}
-                          className="shrink-0 text-[11px] text-paper-accent hover:underline">💬 写写看法</button>
-                      </div>
                     </li>
                   );
                 })}
@@ -734,11 +755,11 @@ export default function TodayPage({ diaries }: Props) {
                   : <span>{newsPicks.length > 3 ? `今天共 ${newsPicks.length} 条` : ""}</span>}
                 <span className="flex items-center gap-3 shrink-0">
                   {newsPicks.length > 3 && (
-                    <button type="button" onClick={() => setNewsPage((p) => p + 1)} className="hover:text-paper-ink">🔄 换一批</button>
+                    <button type="button" onClick={() => setNewsPage((p) => p + 1)} className="tap-area hover:text-paper-ink">🔄 换一批</button>
                   )}
                   {/* 全部看点：单独一页，按天分组连续往下翻（最近 7 天），卡片本身不拉长 */}
                   {channel !== "quote" && channel !== "psy" && (
-                    <button type="button" onClick={() => nav(`/news?channel=${channel}`)} className="text-paper-accent hover:underline">查看全部 ›</button>
+                    <button type="button" onClick={() => nav(`/news?channel=${channel}`)} className="tap-area text-paper-accent hover:underline">查看全部 ›</button>
                   )}
                 </span>
               </div>
@@ -751,20 +772,8 @@ export default function TodayPage({ diaries }: Props) {
           </button>
         )}
 
-        {/* 新用户：告诉 TA 写下去会得到什么 */}
-        {isNewUser ? (
-          <section className="card px-4 py-4">
-            <div className="flex items-center gap-3 mb-2">
-              <Xiaomai mood="cheer" size={52} />
-              <div className="text-base font-semibold text-paper-ink">你好，我是小麦</div>
-            </div>
-            <ul className="space-y-1.5 text-sm text-paper-ink2">
-              <li>✍️ 写下今天，我会回你一句话</li>
-              <li>👤 写得多了，我会记住你生活里的人和地方</li>
-              <li>💬 想不起哪天发生了什么，随时问我</li>
-            </ul>
-          </section>
-        ) : (
+        {/* 想不起哪天的事？问问小麦 */}
+        {!isNewUser && (
           <button type="button" onClick={() => nav("/xiaomai")} className="w-full card px-4 py-3 text-left hover:border-paper-accent/40 transition">
             <div className="flex items-center gap-3">
               <Xiaomai mood="happy" size={40} className="shrink-0" />
@@ -776,7 +785,6 @@ export default function TodayPage({ diaries }: Props) {
             </div>
           </button>
         )}
-
       </main>
 
       <BottomDock active="home" />
@@ -821,6 +829,7 @@ export default function TodayPage({ diaries }: Props) {
         open={!!newsDetailItem}
         onClose={() => setNewsDetailItem(null)}
         onWrite={(n, extra) => { setNewsDetailItem(null); writeAboutNews(n, extra); }}
+        onHide={(n) => { setNewsDetailItem(null); hideTag(n.tag || "社会"); toast(`以后少给你看「${n.tag || "社会"}」类内容`, "ok"); }}
       />
 
       {showOnboarding && (

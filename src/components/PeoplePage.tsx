@@ -181,7 +181,7 @@ function KnowledgeHub({ view }: { view: "people" | "collections" }) {
             </div>
           </div>
           {cards === null ? (
-            <div className="text-center py-8 text-xs text-paper-ink2 animate-pulse">加载中…</div>
+            <div className="grid grid-cols-2 gap-3">{[0, 1, 2, 3].map((k) => <div key={k} className="skeleton h-24 rounded-2xl" />)}</div>
           ) : loadError ? (
             <div className="rounded-2xl border border-paper-line/70 bg-paper-card px-4 py-6 text-center">
               <div className="text-sm text-paper-ink">收藏暂时没加载出来</div>

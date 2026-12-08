@@ -63,7 +63,8 @@ export default function Modal({
   // transform 会让后代的 position: fixed 变成相对祖先定位，而不是相对视口！
   // Portal 让 Modal 脱离祖先，fixed 正确工作
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 animate-[fade-in_0.15s]">
+    // 手机上（窄屏）用 modal-sheet-wrap / modal-sheet：从底部滑上来，单手够得着（样式在 index.css）
+    <div className="modal-sheet-wrap fixed inset-0 z-50 flex items-center justify-center p-4 animate-[fade-in_0.15s]">
       {/* 遮罩 */}
       <div
         className="absolute inset-0 bg-black/40 backdrop-blur-sm"
@@ -73,7 +74,7 @@ export default function Modal({
       {/* 弹窗主体 */}
       <div
         className={
-          "relative animate-[modal-pop_0.2s_ease-out_both] " +
+          "modal-sheet relative animate-[modal-pop_0.2s_ease-out_both] " +
           "w-full " + SIZE_MAP[size] + " " +
           modalBodyCls + " " +
           "bg-paper-card rounded-2xl shadow-2xl " +

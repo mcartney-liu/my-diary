@@ -112,6 +112,17 @@ export default function NewsFeedPage() {
       </header>
 
       <main className="max-w-xl mx-auto px-4 pt-3">
+        {/* 第一次打开、本地也没有：骨架屏占位 */}
+        {loading && days.length === 0 && (
+          <div className="card px-4 py-3 space-y-5" aria-label="加载中">
+            {[0, 1, 2, 3, 4].map((k) => (
+              <div key={k} className="flex gap-3">
+                <div className="flex-1 space-y-2"><div className="skeleton h-4 w-11/12" /><div className="skeleton h-4 w-3/5" /><div className="skeleton h-3 w-1/4" /></div>
+                <div className="skeleton w-20 h-20 rounded-xl" />
+              </div>
+            ))}
+          </div>
+        )}
         {days.map(({ day, items }) => (
           <section key={day} className="mb-4">
             {/* 分组标题：今天 / 昨天 · 11月26日 / 11月25日 周三（吸顶在频道栏下面） */}
@@ -137,7 +148,7 @@ export default function NewsFeedPage() {
                             </span>
                           </div>
                           <div className="mt-1 text-[10px] text-paper-ink3 truncate">{[newsTime(n.ts, channel), n.source].filter(Boolean).join(" · ")}</div>
-                          {n.say && <div className="mt-1 text-xs text-paper-ink2 line-clamp-1">🌾 {n.say}</div>}
+                          
                         </div>
                         <SafeImg src={n.image} className="shrink-0 w-20 h-20 rounded-xl object-cover bg-paper-surface" />
                       </button>
@@ -151,7 +162,7 @@ export default function NewsFeedPage() {
 
         {/* 底部：加载中 / 看更早的 / 到头了 */}
         <div ref={sentinel} className="py-6 text-center text-xs text-paper-ink3">
-          {loading ? "加载中…"
+          {loading && days.length ? "加载中…"
             : done ? "最近 7 天的都在这里了，更早的可以去原网站看看 🌾"
             : nextDay ? <button type="button" onClick={() => loadDay(nextDay)} className="hover:text-paper-ink">看更早的 ▾</button>
             : days.length === 0 ? <button type="button" onClick={() => loadDay(undefined)} className="hover:text-paper-ink">没加载出来，点一下重试</button>

@@ -302,7 +302,7 @@ export default function DiaryListPage({ diaries }: Props) {
                             {d.title || firstBlockText(d) || "无标题"}
                           </h3>
                           {firstBlockText(d) && (
-                            <p className="text-xs text-paper-ink2 leading-relaxed line-clamp-2 mt-1">
+                            <p className="font-story text-sm text-paper-ink2 leading-relaxed line-clamp-2 mt-1">
                               {firstBlockText(d)}
                             </p>
                           )}
