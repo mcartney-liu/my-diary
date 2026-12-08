@@ -1,12 +1,13 @@
 import { useState, useRef, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
-import { Mic, Bot, Loader2, Sparkles, PenLine } from "lucide-react";
+import { Mic, Loader2, Sparkles, PenLine } from "lucide-react";
 import { detectTemplate, polishTranscript } from "../ai";
 import { transcribeAudio } from "../api";
 import { TEMPLATES } from "../templates";
 import { listTemplates, type UserTemplate } from "../api";
 import { isIOSBrowser, isAndroidBrowser } from "../platform";
+import Xiaomai from "./Xiaomai";
 
 type Phase = "idle" | "menu" | "recording" | "transcribing" | "input" | "processing" | "match";
 
@@ -324,7 +325,7 @@ export default function VoiceQuickEntry({ dockVariant = false, hintVariant = fal
           title={dockLabel}
         >
           {phase === "processing" ? <Loader2 size={18} className="animate-spin" /> :
-           phase === "match" ? <Bot size={18} /> :
+           phase === "match" ? <Xiaomai mood="happy" size={22} /> :
            phase === "recording" ? <Mic size={18} /> :
            <Mic size={18} />}
         </button>
@@ -340,7 +341,7 @@ export default function VoiceQuickEntry({ dockVariant = false, hintVariant = fal
           className={btnClass}
         >
           {phase === "processing" ? <Loader2 size={16} className="animate-spin" /> :
-           phase === "match" ? <Bot size={16} /> :
+           phase === "match" ? <Xiaomai mood="happy" size={18} /> :
            phase === "recording" ? <Mic size={16} /> :
            <Mic size={16} />}
           <span>{btnLabel}</span>
@@ -354,7 +355,7 @@ export default function VoiceQuickEntry({ dockVariant = false, hintVariant = fal
           <div className="fixed inset-0 z-[200] flex flex-col items-center justify-center bg-paper-bg/97 backdrop-blur-sm">
             <div className="w-16 h-16 rounded-full border-4 border-paper-line border-t-paper-accent animate-spin" />
             <div className="mt-4 text-paper-ink font-medium flex items-center gap-2">
-              <Bot size={18} className="text-paper-ink animate-pulse" />
+              <Xiaomai mood="thinking" size={28} />
               正在整理你的日记...
             </div>
             <div className="mt-1 text-sm text-slate-500">稍等几秒，马上好</div>
@@ -485,7 +486,7 @@ export default function VoiceQuickEntry({ dockVariant = false, hintVariant = fal
                     <div className="font-semibold text-paper-ink text-lg">{matchedTemplate.name}</div>
                     <div className="text-xs text-paper-ink2 truncate">{matchedTemplate.description}</div>
                     {!result.reason.startsWith("你手动") && (
-                      <div className="text-xs text-paper-ink mt-1">🤖 {result.reason}</div>
+                      <div className="text-xs text-paper-ink mt-1 flex items-center gap-1"><Xiaomai mood="cheer" size={18} /> {result.reason}</div>
                     )}
                   </div>
                 </div>

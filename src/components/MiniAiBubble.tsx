@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect, useCallback } from "react";
 import { askDiary } from "../api";
 import type { DiaryBlock, MoodId } from "../types";
+import Xiaomai from "./Xiaomai";
 
 interface Props {
   open: boolean;
@@ -99,7 +100,7 @@ export default function MiniAiBubble({ open, onOpenChange, diaryBlocks, moodId, 
           {/* 头部 */}
           <div className="flex items-center justify-between px-3 py-2.5 border-b border-paper-line bg-paper-card/50 rounded-t-xl">
             <div className="flex items-center gap-1.5">
-              <span className="text-sm">🤖</span>
+              <Xiaomai mood="happy" size={22} />
               <span className="text-sm font-medium text-paper-ink">小麦</span>
             </div>
             <div className="flex items-center gap-2">

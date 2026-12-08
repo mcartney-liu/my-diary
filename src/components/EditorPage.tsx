@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type CSSProperties } from "react";
-import { ArrowLeft, Trash2, Save, Mic, ImagePlus, FileText, Smile, Loader2, FileAudio, Music, Bot, Palette, LayoutTemplate, MapPin, RefreshCw, Plus, Pencil } from "lucide-react";
+import { ArrowLeft, Trash2, Save, Mic, ImagePlus, FileText, Smile, Loader2, FileAudio, Music, Bot, MapPin, RefreshCw, Plus, Pencil } from "lucide-react";
 import type { Diary, DiaryBlock, MoodId } from "../types";
 import { uid } from "../types";
 import { MOOD_TAGS, moodById, today, PROMPTS, fmtDateLocal } from "../data";
@@ -20,6 +20,8 @@ import ConfirmDialog from "./ConfirmDialog";
 import PromptDialog from "./PromptDialog";
 import { toast, notify, confirmAsync } from "../uiFeedback";
 import MiniAiBubble from "./MiniAiBubble";
+import Xiaomai from "./Xiaomai";
+import { useHint } from "./useOnce";
 import { wheatShower } from "../celebrate";
 import {
   DndContext,
@@ -92,6 +94,22 @@ function promptForDate(dateStr: string): string {
   const [y, m, d] = dateStr.split("-").map(Number);
   const seed = (y * 1000 + m * 50 + d) % PROMPTS.length;
   return PROMPTS[seed];
+}
+
+// 这些模板标题可以不填：保存时用第一句话当标题
+const PAPER_DEFAULT_KEY = "mydiary.paper.default";
+function readPaperDefault(): { wallpaper: string; showLines: boolean } | null {
+  try { return JSON.parse(localStorage.getItem(PAPER_DEFAULT_KEY) || "null"); } catch { return null; }
+}
+const TITLE_OPTIONAL_TEMPLATES = new Set(["diary", "gratitude", "health", "sports", "travel"]);
+// 只有普通日记显示写作提示和停笔提醒（其他模板有自己的块，不打扰）
+const PROMPT_TEMPLATES = new Set(["diary", "gratitude"]);
+
+function autoTitleFrom(blocks: DiaryBlock[]): string {
+  const t = blocks.find((b) => b.kind === "text" && b.content && b.content.trim());
+  if (!t) return "";
+  const first = t.content.trim().split(/[\n。！？!?]/)[0].trim();
+  return first.length > 18 ? first.slice(0, 18) + "…" : first;
 }
 
 // 🔑 可拖拽的 block 壳 — handle 模式
@@ -447,7 +465,6 @@ export default function EditorPage({ initialDiary, initialDate, initialTemplateI
   });
 
   // 底部常驻输入框（Notion 风格：不用 useEffect 自动 focus，直接点击就能弹键盘）
-  const [bottomInput, setBottomInput] = useState("");
 
   // normalizeBlocks — 清理 blocks 数组，保证：
   // 1. 没有相邻的 text block（合并成一个，用 \n 分隔）
@@ -553,8 +570,8 @@ export default function EditorPage({ initialDiary, initialDate, initialTemplateI
 
   const [capsuleDays, setCapsuleDays] = useState<number | null>(null);
   const [showCapsuleMenu, setShowCapsuleMenu] = useState(false);
-  const [wallpaper, setWallpaper] = useState<string | undefined>(initialDiary?.wallpaper);
-  const [showLines, setShowLines] = useState<boolean>(initialDiary?.showLines ?? true);
+  const [wallpaper, setWallpaper] = useState<string | undefined>(() => initialDiary ? initialDiary.wallpaper : (initialTemplateId ? undefined : (readPaperDefault()?.wallpaper || undefined)));
+  const [showLines, setShowLines] = useState<boolean>(() => initialDiary ? (initialDiary.showLines ?? true) : (initialTemplateId ? true : (readPaperDefault()?.showLines ?? true)));
   const [showWallpaperMenu, setShowWallpaperMenu] = useState(false);
   const [templateId, setTemplateId] = useState<string | undefined>(initialDiary?.templateId ?? initialTemplateId);
   const [showTemplateMenu, setShowTemplateMenu] = useState(false);
@@ -607,9 +624,24 @@ export default function EditorPage({ initialDiary, initialDate, initialTemplateI
   const [capsuleError, setCapsuleError] = useState<string | null>(null);
   const [aiBubbleOpen, setAiBubbleOpen] = useState(false);
   const [aiHintDismissed, setAiHintDismissed] = useState(false);
+  // 写作体验：顶部「更多」折叠、停笔提示、草稿已存、提示换一个
+  const [showMore, setShowMore] = useState(false);
+  const [idleHint, setIdleHint] = useState(false);
+  const [draftSavedAt, setDraftSavedAt] = useState<number | null>(null);
+  const [promptShift, setPromptShift] = useState(0);
+  const showDragHint = useHint("editor-drag", 3);
+  const [dragHintOff, setDragHintOff] = useState(false);
+  const [voiceBarOff, setVoiceBarOff] = useState(false);
+  const [rememberPaper, setRememberPaper] = useState(() => { try { return !!localStorage.getItem(PAPER_DEFAULT_KEY); } catch { return false; } });
+  // 勾了「记住」→ 换信纸时同步更新默认值
+  useEffect(() => {
+    if (!rememberPaper) return;
+    try { localStorage.setItem(PAPER_DEFAULT_KEY, JSON.stringify({ wallpaper: wallpaper ?? "", showLines })); } catch { /* ignore */ }
+  }, [rememberPaper, wallpaper, showLines]);
   // 暂存切换模板时选中的目标模板
   const pendingTplRef = useRef<string | undefined>(undefined);
   const pendingCustomTplRef = useRef<UserTemplate | undefined>(undefined);
+  const lastFocusIdRef = useRef<string | null>(null);  // 光标最后在哪个块：图片/语音插在它后面
   const pendingFocusIdRef = useRef<string | null>(null);  // addBlock 后需要自动 focus 的 block id
   const textareaRefs = useRef<Map<string, HTMLTextAreaElement>>(new Map());  // block.id → textarea ref
 
@@ -834,7 +866,16 @@ export default function EditorPage({ initialDiary, initialDate, initialTemplateI
   });
   const toastTimerRef = useRef<number | null>(null);
   const savedOnceRef = useRef(false);
-  const prompt = promptForDate(date);
+  const prompt = PROMPTS[(PROMPTS.indexOf(promptForDate(date)) + promptShift) % PROMPTS.length];
+  // 顶部「模板 · 信纸」标签上显示的名字
+  const tplLabel = (() => {
+    const off = templateById(templateId || "diary");
+    if (off) return `${off.icon} ${off.name}`;
+    const raw = (templateId || "").replace(/^custom-/, "");
+    const mine = myTemplates.find((t) => t.id === raw);
+    return mine ? `${mine.icon || "📋"} ${mine.name}` : "📋 我的模板";
+  })();
+  const paperLabel = matchPreset(wallpaper)?.name || (wallpaper ? "我的信纸" : "信纸");
 
   // 有改动 → 标记 dirty + 防抖写草稿
   useEffect(() => {
@@ -845,6 +886,7 @@ export default function EditorPage({ initialDiary, initialDate, initialTemplateI
         // 图片 / 音频是很大的 dataURL，不放进草稿（会撑爆 localStorage）
         const lite = blocks.filter((b) => b.kind !== "image" && b.kind !== "audio" && !b.deleted);
         localStorage.setItem(draftKey, JSON.stringify({ at: Date.now(), title, date, moodId, tags, blocks: lite, templateId }));
+        setDraftSavedAt(Date.now());
       } catch { /* 存不下就算了，不影响写 */ }
     }, 1500);
     return () => window.clearTimeout(t);
@@ -858,6 +900,43 @@ export default function EditorPage({ initialDiary, initialDate, initialTemplateI
     window.addEventListener("beforeunload", h);
     return () => window.removeEventListener("beforeunload", h);
   }, [dirty]);
+
+  // 停笔 5 秒后小麦才冒出来（不在写的时候打断）
+  useEffect(() => {
+    setIdleHint(false);
+    const hasWords = blocks.some((b) => b.kind === "text" && b.content.trim().length >= 10);
+    if (!hasWords) return;
+    const t = window.setTimeout(() => setIdleHint(true), 5000);
+    return () => window.clearTimeout(t);
+  }, [blocks]);
+
+  // 新建日记：打开就把光标放进正文（第一个空的文字块）
+  useEffect(() => {
+    if (initialDiary) return;
+    const t = window.setTimeout(() => {
+      const first = blocks.find((b) => b.kind === "text" && !b.deleted);
+      const el = first ? textareaRefs.current.get(first.id) : null;
+      if (el && document.activeElement?.tagName !== "INPUT" && document.activeElement?.tagName !== "TEXTAREA") {
+        el.focus();
+        const n = el.value.length;
+        try { el.setSelectionRange(n, n); } catch { /* ignore */ }
+      }
+    }, 350);
+    return () => window.clearTimeout(t);
+    // 只在打开时 / 模板切换后对一次焦点
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [templateId]);
+
+  // 提示「用这个开头」：写进第一个文字块开头
+  const applyPromptStart = () => {
+    const first = blocks.find((b) => b.kind === "text" && !b.deleted);
+    if (!first) { addBlock("text", prompt + "\n", undefined, false); return; }
+    updateBlock(first.id, { content: first.content.trim() ? `${prompt}\n${first.content}` : `${prompt}\n` });
+    window.setTimeout(() => {
+      const el = textareaRefs.current.get(first.id);
+      if (el) { el.focus(); const n = el.value.length; try { el.setSelectionRange(n, n); } catch { /* ignore */ } }
+    }, 50);
+  };
 
   const restoreDraft = () => {
     const d = draftOffer;
@@ -966,6 +1045,9 @@ export default function EditorPage({ initialDiary, initialDate, initialTemplateI
       setTemplateId(official.id);
       if (official.showLines !== undefined) setShowLines(official.showLines);
       if (official.wallpaper) setWallpaper(official.wallpaper);
+      // 普通日记：用户记住过的信纸优先
+      const pd = official.id === "diary" ? readPaperDefault() : null;
+      if (pd) { setWallpaper(pd.wallpaper || undefined); setShowLines(pd.showLines); }
       if (initialPolished) return;
       setBlocks(official.defaultBlocks.map((b) => ({ ...b })));
       if (official.defaultTitle) setTitle(official.defaultTitle);
@@ -1436,6 +1518,12 @@ export default function EditorPage({ initialDiary, initialDate, initialTemplateI
       console.log("[addBlock] prev length:", prev.length, "prev ids:", prev.map(b => b.id));
       // 非 text 块 + autoText=true → 自动在后面补一个空 text block
       // 确保用户永远有地方点（模仿 Notion/Word）
+      // 光标在中间某块 → 插到那块后面（之后还能拖走）；否则放末尾
+      const at = lastFocusIdRef.current ? prev.findIndex((x) => x.id === lastFocusIdRef.current) : -1;
+      if (kind !== "text" && at >= 0 && at < prev.length - 1) {
+        const result = [...prev.slice(0, at + 1), block, ...prev.slice(at + 1)];
+        return result;
+      }
       if (kind !== "text" && autoText) {
         const emptyText: DiaryBlock = { id: uid("t"), kind: "text", content: "" };
         pendingFocusIdRef.current = emptyText.id;  // focus 补的那个 text
@@ -1769,7 +1857,7 @@ export default function EditorPage({ initialDiary, initialDate, initialTemplateI
         // 普通模板 + 默认标题 + 没有有效正文 → 拦住
         const hasRealContent = blocks.some(
           (b) =>
-            (b.kind === "text" && b.content && b.content.trim().length >= 4) ||
+            (b.kind === "text" && b.content && b.content.trim().length >= 1) ||
             b.kind === "image" ||
             b.kind === "audio" ||
             (b.kind === "checkbox" && b.checked) ||
@@ -1933,7 +2021,7 @@ export default function EditorPage({ initialDiary, initialDate, initialTemplateI
 
     const diary: Diary = {
       id,
-      title: title.trim() || milestoneInfo?.title || "",
+      title: title.trim() || milestoneInfo?.title || autoTitleFrom(finalBlocks),
       date,
       moodId,
       blocks: finalBlocks,
@@ -2103,10 +2191,19 @@ export default function EditorPage({ initialDiary, initialDate, initialTemplateI
           >
             <ArrowLeft size={20} className="text-paper-ink" />
           </button>
-          <div className="text-sm text-paper-ink font-medium">
-            {initialDiary ? "编辑日记" : "新建日记"}
-          </div>
+          {/* 模板 · 信纸：一个入口，点开切换 */}
+          <button
+            type="button"
+            onClick={() => { setShowTemplateMenu(true); void loadMyTemplates(); }}
+            className="min-w-0 max-w-[55vw] truncate inline-flex items-center gap-1 px-3 py-1 rounded-full border border-paper-accent/50 bg-paper-accent/10 text-paper-accent text-sm"
+            title="换模板 / 信纸"
+          >
+            <span className="truncate">{tplLabel} · {paperLabel}</span><span className="text-xs opacity-70">▾</span>
+          </button>
           <div className="flex items-center gap-1">
+            {draftSavedAt && dirty && !saving && !saveToast && (
+              <span className="hidden min-[360px]:inline text-xs text-paper-ink3 mr-1">草稿已存</span>
+            )}
             {initialDiary && (
               <button onClick={handleDelete} className="p-2 rounded-full hover:bg-red-50 active:scale-95">
                 <Trash2 size={18} className="text-red-500" />
@@ -2143,13 +2240,22 @@ export default function EditorPage({ initialDiary, initialDate, initialTemplateI
             <button type="button" onClick={discardDraft} className="shrink-0 px-2 py-1 rounded-full text-amber-800 text-xs hover:bg-amber-100">不要了</button>
           </div>
         )}
+        {/* 🎙 语音快记进来：告诉用户小麦选了哪个模板，一键换 */}
+        {initialPolished && !initialDiary && !voiceBarOff && (
+          <div className="mt-2 flex items-center gap-2 pl-1 pr-2 py-1 rounded-xl bg-paper-accent/10 text-sm">
+            <Xiaomai mood="happy" size={28} />
+            <span className="flex-1 min-w-0 truncate text-paper-ink">小麦帮你整理成「{tplLabel}」</span>
+            <button type="button" onClick={() => { setShowTemplateMenu(true); void loadMyTemplates(); }} className="shrink-0 px-2 py-0.5 rounded-full text-paper-accent text-xs hover:bg-paper-accent/10">换模板</button>
+            <button type="button" onClick={() => setVoiceBarOff(true)} className="shrink-0 text-paper-ink3 text-sm" aria-label="关闭">×</button>
+          </div>
+        )}
         {/* 标题 */}
         <input
           type="text"
           value={title}
           onChange={(e) => setTitle(e.target.value)}
-          placeholder="标题..."
-          className="w-full text-2xl font-bold text-paper-ink placeholder:text-paper-ink2/50 bg-transparent outline-none py-2"
+          placeholder={TITLE_OPTIONAL_TEMPLATES.has(templateId || "diary") ? "标题（可不填）" : "标题..."}
+          className={`w-full font-bold text-paper-ink placeholder:text-paper-ink3 placeholder:font-normal bg-transparent outline-none py-2 ${title ? "text-xl" : "text-base"}`}
         />
 
         {/* 只读日期 + 心情 + 天气胶囊 */}
@@ -2169,61 +2275,6 @@ export default function EditorPage({ initialDiary, initialDate, initialTemplateI
             />
           </label>
 
-          {/* 天气/位置 chip */}
-          {weatherLoading || locationLoading ? (
-            <span className="inline-flex items-center gap-1 text-xs text-paper-ink2 animate-pulse">
-              <Loader2 size={12} className="animate-spin" />
-              定位中...
-            </span>
-          ) : (
-            <div className="inline-flex items-center gap-1">
-              {weather && (
-                <span className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs bg-paper-surface border border-paper-line">
-                  <span>{weather.icon}</span>
-                  <span className="text-paper-ink">{weather.temp}°</span>
-                </span>
-              )}
-              {location?.name && (
-                <span
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs border ${
-                    locationSource === "gps"
-                      ? "bg-emerald-50 border-emerald-200 text-emerald-700"
-                      : locationSource === "ip"
-                      ? "bg-sky-50 border-sky-200 text-sky-700"
-                      : locationSource === "default"
-                      ? "bg-amber-50 border-amber-200 text-amber-700"
-                      : "bg-paper-surface border-paper-line text-paper-ink"
-                  }`}
-                  title={
-                    locationSource === "gps"
-                      ? "GPS 精确定位"
-                      : locationSource === "ip"
-                      ? "IP 定位（粗略）"
-                      : locationSource === "default"
-                      ? gpsFailedMessage(locationError)
-                      : ""
-                  }
-                >
-                  <MapPin size={11} className="shrink-0" />
-                  <span>{location.name}</span>
-                  {locationSource === "ip" && <span className="opacity-60 text-[10px]">IP</span>}
-                  {locationSource === "default" && <span className="opacity-60 text-[10px]">(?)</span>}
-                </span>
-              )}
-              {/* 手动重新定位按钮（仅新建日记且编辑/创建模式） */}
-              {!initialDiary && (
-                <button
-                  onClick={() => refetchAll()}
-                  disabled={locationLoading || weatherLoading}
-                  title="重新定位"
-                  className="p-1 rounded-full hover:bg-paper-surface active:scale-90 text-paper-ink2 disabled:opacity-40"
-                >
-                  <MapPin size={14} />
-                </button>
-              )}
-            </div>
-          )}
-
           {/* 心情按钮 */}
           <button
             onClick={() => setShowMood((s) => !s)}
@@ -2236,6 +2287,8 @@ export default function EditorPage({ initialDiary, initialDate, initialTemplateI
             )}
           </button>
 
+          {/* 天气、位置、胶囊、标签收进「更多」；设过值的照常露出 */}
+          {(showMore || !!capsuleDays || isLocked || tags.length > 0) && (<>
           {/* 时间胶囊 */}
           <div className="relative">
             <button
@@ -2350,16 +2403,81 @@ export default function EditorPage({ initialDiary, initialDate, initialTemplateI
               </div>
             )}
           </div>
+          </>)}
+          {showMore && (<>
+          {/* 天气/位置 chip */}
+          {weatherLoading || locationLoading ? (
+            <span className="inline-flex items-center gap-1 text-xs text-paper-ink2 animate-pulse">
+              <Loader2 size={12} className="animate-spin" />
+              定位中...
+            </span>
+          ) : (
+            <div className="inline-flex items-center gap-1">
+              {weather && (
+                <span className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs bg-paper-surface border border-paper-line">
+                  <span>{weather.icon}</span>
+                  <span className="text-paper-ink">{weather.temp}°</span>
+                </span>
+              )}
+              {location?.name && (
+                <span
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs border ${
+                    locationSource === "gps"
+                      ? "bg-emerald-50 border-emerald-200 text-emerald-700"
+                      : locationSource === "ip"
+                      ? "bg-sky-50 border-sky-200 text-sky-700"
+                      : locationSource === "default"
+                      ? "bg-amber-50 border-amber-200 text-amber-700"
+                      : "bg-paper-surface border-paper-line text-paper-ink"
+                  }`}
+                  title={
+                    locationSource === "gps"
+                      ? "GPS 精确定位"
+                      : locationSource === "ip"
+                      ? "IP 定位（粗略）"
+                      : locationSource === "default"
+                      ? gpsFailedMessage(locationError)
+                      : ""
+                  }
+                >
+                  <MapPin size={11} className="shrink-0" />
+                  <span>{location.name}</span>
+                  {locationSource === "ip" && <span className="opacity-60 text-[10px]">IP</span>}
+                  {locationSource === "default" && <span className="opacity-60 text-[10px]">(?)</span>}
+                </span>
+              )}
+              {/* 手动重新定位按钮（仅新建日记且编辑/创建模式） */}
+              {!initialDiary && (
+                <button
+                  onClick={() => refetchAll()}
+                  disabled={locationLoading || weatherLoading}
+                  title="重新定位"
+                  className="p-1 rounded-full hover:bg-paper-surface active:scale-90 text-paper-ink2 disabled:opacity-40"
+                >
+                  <MapPin size={14} />
+                </button>
+              )}
+            </div>
+          )}
+
+          </>)}
+          <button
+            type="button"
+            onClick={() => setShowMore((v) => !v)}
+            className="ml-auto inline-flex items-center gap-0.5 px-2 py-1 rounded-full text-xs text-paper-accent hover:bg-paper-surface"
+          >
+            {showMore ? "收起" : "更多"} <span className="text-[11px]">{showMore ? "▴" : "▾"}</span>
+          </button>
         </div>
 
         {/* 每日 Prompt 卡片（新建日记时显示） */}
-        {!initialDiary && blocks.every((b) => b.kind === "text" && !b.content.trim()) && (
-          <div className="mt-3 p-3 rounded-xl border border-dashed border-paper-accent/40 bg-paper-accent/5">
-            <div className="flex items-center gap-2 mb-1">
-              <span className="text-sm">💡</span>
-              <span className="text-xs text-paper-accent font-medium">今日写作提示</span>
+        {!initialDiary && PROMPT_TEMPLATES.has(templateId || "diary") && blocks.every((b) => b.kind === "text" && !b.content.trim()) && (
+          <div className="mt-3 p-3 rounded-xl bg-paper-accent/10">
+            <div className="text-sm text-paper-ink">💡 {prompt}</div>
+            <div className="mt-2 flex items-center gap-2">
+              <button type="button" onClick={applyPromptStart} className="px-3 py-1 rounded-full bg-paper-accent text-white text-xs">用这个开头</button>
+              <button type="button" onClick={() => setPromptShift((n) => n + 1)} className="px-2 py-1 rounded-full text-paper-accent text-xs hover:bg-paper-accent/10">换一个</button>
             </div>
-            <div className="text-sm text-paper-ink">{prompt}</div>
           </div>
         )}
 
@@ -2473,6 +2591,10 @@ export default function EditorPage({ initialDiary, initialDate, initialTemplateI
       {/* 块列表 — 信纸区域 */}
       <div className="max-w-2xl w-full mx-auto px-4 pb-24" style={{ paddingBottom: 96 + keyboardOffset }}>
         <div
+          onFocusCapture={(e) => {
+            const id = (e.target as HTMLElement).closest("[data-block-id]")?.getAttribute("data-block-id");
+            if (id) lastFocusIdRef.current = id;
+          }}
           className={`paper-editor rounded-card shadow-card min-h-[200px] ${wallpaper ? "has-wallpaper" : ""} ${!showLines ? "no-lines" : ""}`}
           style={wallpaper ? { backgroundImage: `url(${wallpaper})` } : undefined}
         >
@@ -2492,41 +2614,13 @@ export default function EditorPage({ initialDiary, initialDate, initialTemplateI
           </SortableContext>
           </DndContext>
 
-          {/* === 底部：常驻输入框（Notion 风格，点了就能弹键盘 ✅） === */}
-          <div className="px-4 md:px-6 mt-2 mb-4">
-            <textarea
-              value={bottomInput}
-              onChange={(e) => setBottomInput(e.target.value)}
-              onKeyDown={(e) => {
-                // 按 Enter（非 Shift）→ 提交成 block
-                if (e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
-                  const text = bottomInput.trim();
-                  if (text) {
-                    setBlocks((prev) => [
-                      ...prev,
-                      { id: uid("t"), kind: "text", content: text },
-                    ]);
-                    setBottomInput("");
-                  }
-                }
-              }}
-              onBlur={() => {
-                // 失焦也提交（如果有内容）
-                const text = bottomInput.trim();
-                if (text) {
-                  setBlocks((prev) => [
-                    ...prev,
-                    { id: uid("t"), kind: "text", content: text },
-                  ]);
-                  setBottomInput("");
-                }
-              }}
-              placeholder="＋ 继续书写..."
-              rows={1}
-              className="w-full resize-none px-3 py-2 rounded-xl border-2 border-dashed border-paper-line hover:border-paper-accent/60 focus:border-paper-accent focus:border-solid outline-none text-[17px] leading-8 text-paper-ink placeholder:text-paper-ink2/50 bg-transparent transition"
-            />
-          </div>
+          {/* 拖动提示：前 3 次打开显示 */}
+          {showDragHint && !dragHintOff && blocks.filter((x) => !x.deleted).length >= 2 && (
+            <div className="mx-4 md:mx-6 mt-1 mb-3 flex items-center gap-2 px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
+              <span className="flex-1">✋ 按住左边的 ⋮⋮（手机上长按）可以拖动，调整段落和图片的顺序</span>
+              <button type="button" onClick={() => setDragHintOff(true)} className="shrink-0 text-amber-700">知道了</button>
+            </div>
+          )}
 
           {/* === 记账专属：汇总卡片 + 添加按钮（只在记账模板时显示） === */}
           {isFinanceTemplate && financeSummary.count > 0 && (
@@ -2712,8 +2806,8 @@ export default function EditorPage({ initialDiary, initialDate, initialTemplateI
           <input ref={wallpaperInputRef} type="file" accept="image/*" className="hidden"
             onChange={(e) => { const f = e.target.files?.[0]; if (f) handleWallpaperPick(f); e.target.value = ""; }} />
 
-          <button onClick={() => imageInputRef.current?.click()} className="flex items-center justify-center w-10 h-10 rounded-xl bg-paper-surface border border-paper-line text-paper-ink hover:bg-paper-line/50 active:scale-95" title="图片">
-             <ImagePlus size={18} />
+          <button onClick={() => imageInputRef.current?.click()} className="flex items-center justify-center gap-1 h-10 px-3 rounded-xl bg-paper-surface border border-paper-line text-paper-ink text-sm hover:bg-paper-line/50 active:scale-95" title="图片">
+             <ImagePlus size={18} /> 图片
            </button>
 
            {/* 录音按钮：点一下切换录音状态，长按也支持 */}
@@ -2723,41 +2817,17 @@ export default function EditorPage({ initialDiary, initialDate, initialTemplateI
               onToggle={() => recording ? stopRecording() : startRecording()}
             />
 
-            {/* 信纸/壁纸按钮 */}
-            <button
-              onClick={() => { setShowWallpaperMenu(true); void loadPapers(); }}
-              className="relative flex items-center justify-center w-10 h-10 rounded-xl bg-paper-surface border border-paper-line text-paper-ink hover:bg-paper-line/50 transition active:scale-95"
-              title="信纸 / 壁纸"
-            >
-              <Palette size={18} />
-              {(wallpaper || !showLines) && (
-                <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-amber-500" />
-              )}
-            </button>
-
-            {/* 模板按钮 */}
-            <button
-              onClick={() => { setShowTemplateMenu(true); void loadMyTemplates(); }}
-              className="relative flex items-center justify-center w-10 h-10 rounded-xl bg-paper-surface border border-paper-line text-paper-ink hover:bg-paper-line/50 transition active:scale-95"
-              title="选择模板"
-            >
-              <LayoutTemplate size={18} />
-              {templateId && templateId !== "diary" && (
-                <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-amber-500" />
-              )}
-            </button>
-
             {/* 小麦助手按钮 — 最右边 */}
             <button
               onClick={() => setAiBubbleOpen((v) => !v)}
-              className={`relative flex items-center justify-center w-10 h-10 rounded-xl border transition active:scale-95 ${
+              className={`relative flex items-center justify-center gap-1 h-10 pl-1.5 pr-3 rounded-xl border text-sm transition active:scale-95 ${
                 aiBubbleOpen
                   ? "bg-paper-accent text-white border-paper-accent"
                   : "bg-paper-surface border-paper-line text-paper-ink hover:bg-paper-line/50"
               }`}
               title="小麦助手"
             >
-              <Bot size={18} />
+              <Xiaomai mood={aiBubbleOpen ? "cheer" : "happy"} size={26} /> 小麦
             </button>
           </div>
         </footer>
@@ -2780,7 +2850,10 @@ export default function EditorPage({ initialDiary, initialDate, initialTemplateI
 
               {/* 标题 */}
               <div className="flex items-center justify-between px-5 py-2 border-b border-paper-line">
-                <h3 className="font-semibold text-paper-ink">选择信纸</h3>
+                <div className="flex gap-1 p-0.5 rounded-lg bg-paper-surface border border-paper-line">
+                  <button type="button" onClick={() => { setShowWallpaperMenu(false); setShowTemplateMenu(true); void loadMyTemplates(); }} className={`px-3 py-1 rounded-md text-sm ${'text-paper-ink2'}`}>模板</button>
+                  <button type="button" onClick={() => { setShowTemplateMenu(false); setShowWallpaperMenu(true); void loadPapers(); }} className={`px-3 py-1 rounded-md text-sm ${'bg-paper-card font-semibold text-paper-ink shadow-sm'}`}>信纸</button>
+                </div>
                 <button
                   onClick={() => setShowWallpaperMenu(false)}
                   className="w-8 h-8 rounded-full hover:bg-paper-surface flex items-center justify-center text-paper-ink2"
@@ -2790,6 +2863,22 @@ export default function EditorPage({ initialDiary, initialDate, initialTemplateI
 
               {/* 内容区 — 可滚动 */}
               <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
+                {/* 记住这次的信纸：以后新建普通日记默认用 */}
+                <label className="flex items-center justify-between gap-3 px-3 py-2 rounded-xl bg-paper-surface border border-paper-line text-sm text-paper-ink2 cursor-pointer">
+                  <span>记住这次的信纸，下次写日记默认用</span>
+                  <input
+                    type="checkbox"
+                    checked={rememberPaper}
+                    onChange={(e) => {
+                      setRememberPaper(e.target.checked);
+                      try {
+                        if (e.target.checked) localStorage.setItem(PAPER_DEFAULT_KEY, JSON.stringify({ wallpaper: wallpaper ?? "", showLines }));
+                        else localStorage.removeItem(PAPER_DEFAULT_KEY);
+                      } catch { /* ignore */ }
+                    }}
+                    className="w-4 h-4 accent-paper-accent"
+                  />
+                </label>
                 {/* 预设信纸网格 */}
                 <div>
                   <div className="text-xs text-paper-ink2 mb-3">预设信纸</div>
@@ -2934,7 +3023,10 @@ export default function EditorPage({ initialDiary, initialDate, initialTemplateI
                 <div className="w-10 h-1 rounded-full bg-paper-line" />
               </div>
               <div className="flex items-center justify-between px-5 py-2 border-b border-paper-line">
-                <h3 className="font-semibold text-paper-ink">选择模板</h3>
+                <div className="flex gap-1 p-0.5 rounded-lg bg-paper-surface border border-paper-line">
+                  <button type="button" onClick={() => { setShowWallpaperMenu(false); setShowTemplateMenu(true); void loadMyTemplates(); }} className={`px-3 py-1 rounded-md text-sm ${'bg-paper-card font-semibold text-paper-ink shadow-sm'}`}>模板</button>
+                  <button type="button" onClick={() => { setShowTemplateMenu(false); setShowWallpaperMenu(true); void loadPapers(); }} className={`px-3 py-1 rounded-md text-sm ${'text-paper-ink2'}`}>信纸</button>
+                </div>
                 <button
                   onClick={() => setShowTemplateMenu(false)}
                   className="w-8 h-8 rounded-full hover:bg-paper-surface flex items-center justify-center text-paper-ink2"
@@ -3401,19 +3493,19 @@ export default function EditorPage({ initialDiary, initialDate, initialTemplateI
           </div>
         )}
 
-      {/* 小麦 AI 辅助提示条 — 写了 3 段以上就弹，引导用户发现 AI */}
-      {blocks.length >= 3 && !aiHintDismissed && !aiBubbleOpen && (
-        <div className="fixed bottom20-safe left-1/2 -translate-x-1/2 z-30 animate-[fade-in_0.3s]">
-          <div className="bg-gradient-to-r from-amber-50 to-orange-50 border border-amber-200 rounded-full shadow-lg px-4 py-2 flex items-center gap-2 text-sm">
-            <span className="text-base">🌾</span>
-            <span className="text-amber-900">小麦可以帮你润色 / 起标题 / 写结尾</span>
+      {/* 小麦提示：停笔 5 秒后才出现（只在普通日记/感恩），不在写的时候打断 */}
+      {idleHint && PROMPT_TEMPLATES.has(templateId || "diary") && !aiHintDismissed && !aiBubbleOpen && !keyboardOffset && (
+        <div className="fixed bottom20-safe left-3 right-3 z-30 flex justify-center animate-[fade-in_0.3s]">
+          <div className="max-w-md w-full bg-paper-card border border-paper-line rounded-2xl shadow-lg pl-1.5 pr-3 py-1.5 flex items-center gap-2 text-sm">
+            <Xiaomai mood="thinking" size={30} />
+            <span className="flex-1 min-w-0 truncate text-paper-ink2">停下来了？我可以帮你接着写、起个标题</span>
             <button
               onClick={() => setAiBubbleOpen(true)}
-              className="px-3 py-0.5 bg-amber-400 hover:bg-amber-500 text-white rounded-full text-xs font-medium transition"
+              className="shrink-0 px-3 py-1 bg-paper-accent text-white rounded-full text-xs font-medium"
             >试试</button>
             <button
               onClick={() => setAiHintDismissed(true)}
-              className="text-amber-600 hover:text-amber-800 text-xs transition"
+              className="shrink-0 text-paper-ink3 hover:text-paper-ink text-sm"
               aria-label="关闭小麦提示"
             >×</button>
           </div>
@@ -3568,13 +3660,13 @@ function RecordingButton({
       }}
       disabled={disabled}
       title={recording ? "停止录音" : "点按录音"}
-      className={`flex items-center justify-center w-10 h-10 rounded-xl border transition active:scale-95 select-none ${
+      className={`flex items-center justify-center gap-1 h-10 px-3 rounded-xl border text-sm transition active:scale-95 select-none ${
         recording ? "bg-red-500 text-white border-red-500 animate-pulse" :
         disabled ? "bg-paper-surface border-paper-line text-paper-ink/40 cursor-not-allowed" :
         "bg-paper-surface border-paper-line text-paper-ink hover:bg-paper-line/50"
       }`}
     >
-      <Mic size={18} />
+      <Mic size={18} /> {recording ? "停止" : "说话"}
     </button>
   );
 }
