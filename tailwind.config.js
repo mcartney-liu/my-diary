@@ -1,4 +1,11 @@
 /** @type {import('tailwindcss').Config} */
+
+// 主题色是 CSS 变量，透明度要靠 color-mix 算：<alpha-value> 由 Tailwind 替换（/70 → 0.7，不写 → 1）
+// 只在 tailwind.config 里用；不要在 index.css 里 @apply bg-paper-xxx/50（之前这么改导致过 index.css 500 白屏）
+function withAlpha(name, fallback) {
+  return `color-mix(in srgb, var(${name}, ${fallback}) calc(<alpha-value> * 100%), transparent)`;
+}
+
 export default {
   content: ["./index.html", "./src/**/*.{js,ts,jsx,tsx}"],
   // 触屏设备没有 hover：手机上点一下之后 hover 样式会一直"粘"在元素上，
@@ -10,17 +17,22 @@ export default {
   theme: {
     extend: {
       colors: {
+        // ⚠️ 颜色来自 CSS 变量（换主题用），Tailwind 没法自己算透明度：
+        //    原来写成 "var(--paper-line)" 时，bg-paper-line/50、border-paper-line/70 这类带 /数字 的写法
+        //    根本不会生成 CSS（全项目约 350 处，静默失效：边框没了、吸顶栏背景是透明的……）。
+        //    改成 color-mix + <alpha-value>：Tailwind 会把 /70 换成 0.7、不带 /数字 时换成 1，两种写法都生效。
+        //    color-mix 需要 Chrome/安卓 WebView 111+、Safari 16.2+（index.css 里 .card 早就在用了）。
         paper: {
-          bg: "var(--paper-bg, #faf6ef)",
-          surface: "var(--paper-surface, #fdfaf3)",
-          card: "var(--paper-card, #ffffff)",
-          line: "var(--paper-line, #e8e0cc)",
+          bg: withAlpha("--paper-bg", "#faf6ef"),
+          surface: withAlpha("--paper-surface", "#fdfaf3"),
+          card: withAlpha("--paper-card", "#ffffff"),
+          line: withAlpha("--paper-line", "#e8e0cc"),
           redline: "#e57373",
-          ink: "var(--paper-ink, #2d1f14)",
-          ink2: "var(--paper-ink2, #7a6a54)",
-          ink3: "var(--paper-ink3, #b0a28a)",
-          accent: "var(--paper-accent, #8b6f47)",
-          accent2: "var(--paper-accent2, #a68656)",
+          ink: withAlpha("--paper-ink", "#2d1f14"),
+          ink2: withAlpha("--paper-ink2", "#7a6a54"),
+          ink3: withAlpha("--paper-ink3", "#b0a28a"),
+          accent: withAlpha("--paper-accent", "#8b6f47"),
+          accent2: withAlpha("--paper-accent2", "#a68656"),
         },
         mood: {
           happy: "#ffd93d",
