@@ -26,10 +26,11 @@ const KIND_META: Record<LifeKind, { label: string; icon: string; empty: string }
 const TABS: LifeKind[] = ["person", "place", "event"];
 
 // ============ 列表页 /people ============
-export default function PeoplePage() {
+// /people → 人和事；/collections → 收藏（信息架构第 2 批：拆成「回忆」里的两个视图）
+export default function PeoplePage({ view = "people" }: { view?: "people" | "collections" }) {
   const { id } = useParams();
   if (id) return <PeopleDetail id={id} />;
-  return <KnowledgeHub />;
+  return <KnowledgeHub view={view} />;
 }
 
 function ago(ts: number | null): string {
@@ -44,7 +45,10 @@ function ago(ts: number | null): string {
 // ============ 「知识」主页 /people ============
 // 上：🌾 我的生活（小麦从日记里自动整理的人物 / 地点 / 事件）
 // 下：📚 我的知识库（菜谱、读书、旅行……自己建的库），一句话就能新建，粘贴就能收录
-function KnowledgeHub() {
+// 官方预设库（红楼梦研究等）不再推荐：日记 App 不做学习库；改回 true 就能重新显示
+const SHOW_OFFICIAL_PRESETS = false;
+
+function KnowledgeHub({ view }: { view: "people" | "collections" }) {
   const nav = useNavigate();
   const [cards, setCards] = useState<KbCard[] | null>(null);
   const [presets, setPresets] = useState<KbCard[]>([]);
@@ -87,14 +91,14 @@ function KnowledgeHub() {
       toast("建好了，粘贴内容进去试试 ✨", "ok");
       load();
     } catch (e: any) {
-      toast(String(e?.message || "").startsWith("409") ? "已经有同名知识库了" : "建库失败，稍后再试", "error");
+      toast(String(e?.message || "").startsWith("409") ? "已经有同名收藏夹了" : "建库失败，稍后再试", "error");
     } finally { setCreating(false); }
   }
 
   if (openKb) {
     return (
       <div className="min-h-screen bg-paper-bg pb-40">
-        <MemoriesHeader current="people" subtitle={openKb.title}>
+        <MemoriesHeader current={view} subtitle={openKb.title}>
           <div className="mt-2.5 flex items-center gap-2">
             <button type="button" onClick={() => { setOpenKb(null); load(); }} className="btn-secondary !h-7 !px-3 !text-xs">‹ 返回</button>
             <button type="button" onClick={() => setCollectFor(openKb.id)} className="btn-primary !h-7 !px-3 !text-xs">📥 收进这里</button>
@@ -102,7 +106,7 @@ function KnowledgeHub() {
               <button type="button" onClick={async () => {
                 const ok = await confirmAsync({
                   title: `删除「${openKb.title}」？`,
-                  message: "这个知识库里的页面、资料和分类都会一起删除，不能恢复。你的日记不受影响。",
+                  message: "这个收藏夹里的页面、资料和分类都会一起删除，不能恢复。你的日记不受影响。",
                   confirmText: "删除", confirmTone: "danger",
                 });
                 if (!ok) return;
@@ -124,8 +128,9 @@ function KnowledgeHub() {
 
   return (
     <div className="min-h-screen bg-paper-bg pb-40">
-      <MemoriesHeader current="people" subtitle="小麦帮你整理的人、地方，和你收藏的知识" />
+      <MemoriesHeader current={view} subtitle={view === "people" ? "小麦从日记里记住的人、地方和事" : "你收藏的文章、资料，小麦帮你整理好"} />
       <main className="max-w-2xl mx-auto px-4 pt-3 space-y-6">
+        {view === "people" && (<>
         {/* 🌾 我的生活 */}
         {recent && (recent.created.length > 0 || recent.updated.length > 0) && (
           <section className="rounded-2xl bg-gradient-to-br from-amber-50 to-paper-card border border-amber-100 px-4 py-3">
@@ -149,13 +154,13 @@ function KnowledgeHub() {
 
         <section>
           <div className="flex items-baseline justify-between mb-2 px-1">
-            <h2 className="text-sm font-semibold text-paper-ink">🌾 我的生活</h2>
+            <h2 className="text-sm font-semibold text-paper-ink">👥 人和事</h2>
             <div className="flex items-center gap-2">
               <span className="text-[11px] text-paper-ink3">
                 {life ? `${life.pages} 页${life.pending ? ` · 还有 ${life.pending} 篇在整理` : ""}` : "从日记里自动整理"}
               </span>
               {life && life.pages > 0 && (
-                <button type="button" onClick={() => setOpenKb({ ...life, title: "🌾 我的生活 · 关系图", official: true, graph: true })}
+                <button type="button" onClick={() => setOpenKb({ ...life, title: "👥 人和事 · 关系图", official: true, graph: true })}
                   className="h-6 px-2.5 rounded-full text-[11px] border border-paper-line/70 bg-paper-card text-paper-ink2 hover:text-paper-ink">🕸️ 关系图</button>
               )}
             </div>
@@ -163,12 +168,15 @@ function KnowledgeHub() {
           <PeopleList embedded />
         </section>
 
+        </>)}
+
+        {view === "collections" && (<>
         {/* 📚 我的知识库 */}
         <section>
           <div className="flex items-center justify-between mb-2 px-1">
-            <h2 className="text-sm font-semibold text-paper-ink">📚 我的知识库</h2>
+            <h2 className="text-sm font-semibold text-paper-ink">📥 收藏</h2>
             <div className="flex items-center gap-1.5">
-              <button type="button" onClick={() => setCollectFor(undefined)} className="btn-primary !h-7 !px-3 !text-xs">📥 收进知识库</button>
+              <button type="button" onClick={() => setCollectFor(undefined)} className="btn-primary !h-7 !px-3 !text-xs">📥 收藏一段</button>
               <button type="button" disabled={creating} onClick={createKb} className="btn-secondary !h-7 !px-3 !text-xs disabled:opacity-50">＋ 新建</button>
             </div>
           </div>
@@ -176,7 +184,7 @@ function KnowledgeHub() {
             <div className="text-center py-8 text-xs text-paper-ink2 animate-pulse">加载中…</div>
           ) : loadError ? (
             <div className="rounded-2xl border border-paper-line/70 bg-paper-card px-4 py-6 text-center">
-              <div className="text-sm text-paper-ink">知识库暂时没加载出来</div>
+              <div className="text-sm text-paper-ink">收藏暂时没加载出来</div>
               <div className="text-xs text-paper-ink2 mt-1">可能是网络不稳，或者服务正在更新</div>
               <button type="button" onClick={() => load()} className="mt-3 text-xs px-3 py-1 rounded-full border border-paper-line/70 text-paper-ink2 hover:text-paper-ink">重新加载</button>
             </div>
@@ -184,8 +192,8 @@ function KnowledgeHub() {
             <button type="button" onClick={createKb}
               className="w-full rounded-2xl border-2 border-dashed border-paper-line px-4 py-6 text-center hover:bg-paper-surface transition">
               <div className="text-2xl mb-1">📚</div>
-              <div className="text-sm text-paper-ink">建一个自己的知识库</div>
-              <div className="text-xs text-paper-ink2 mt-1">菜谱、读书笔记、旅行攻略、孩子的成长……一句话就能建好</div>
+              <div className="text-sm text-paper-ink">建一个收藏夹</div>
+              <div className="text-xs text-paper-ink2 mt-1">菜谱、读书笔记、旅行攻略、喜欢的文章……一句话就能建好，小麦会帮你整理</div>
             </button>
           ) : (
             <div className="grid grid-cols-2 gap-3">
@@ -204,8 +212,9 @@ function KnowledgeHub() {
           )}
         </section>
 
-        {/* 🎁 官方知识库：现成的分类和范本，往里放内容就能用 */}
-        {presets.length > 0 && (
+        {/* 🎁 官方知识库：信息架构第 1 批起不再推荐（日记 App 不做学习库，避免定位跑偏）。
+            已经用过的官方库不受影响，照常出现在上面「收藏」里；这里只是不再展示“开始使用”。 */}
+        {SHOW_OFFICIAL_PRESETS && presets.length > 0 && (
           <section>
             <div className="flex items-baseline justify-between mb-2 px-1">
               <h2 className="text-sm font-semibold text-paper-ink">🎁 官方知识库</h2>
@@ -223,6 +232,7 @@ function KnowledgeHub() {
             </div>
           </section>
         )}
+        </>)}
       </main>
       <CollectSheet open={collectFor !== null} defaultKbId={collectFor ?? undefined} onClose={() => setCollectFor(null)} onDone={() => load()} />
       <BottomDock active="memories" />

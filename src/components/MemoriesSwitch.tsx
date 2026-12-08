@@ -2,19 +2,22 @@ import type { ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { Plus } from "lucide-react";
 
-// 「回忆」四个视图共用的头部：标题 + 写日记按钮 + 视图切换
-// 时间线（原「日记」列表）/ 月历 / 知识（我的生活 + 我的知识库）/ 书柜
-export type MemoriesView = "timeline" | "calendar" | "people" | "shelf";
+// 「回忆」三个视图共用的头部：标题 + 写日记按钮 + 视图切换（信息架构第 2 批）
+//   按时间：时间线 / 月历合在一起，里面再切「列表 / 月历」（这一周放在最上面）
+//   人和事：小麦从日记里记住的人物、地点、事件、关系图
+//   收藏：自己建的收藏夹（原「我的知识库」）
+// 书柜搬到「我的 → 工具」
+export type MemoriesView = "timeline" | "calendar" | "people" | "collections";
 
-const VIEWS: { key: MemoriesView; label: string; path: string }[] = [
-  { key: "timeline", label: "时间线", path: "/diaries" },
-  { key: "calendar", label: "月历", path: "/calendar" },
-  { key: "people", label: "知识", path: "/people" },
-  { key: "shelf", label: "书柜", path: "/shelf" },
+const VIEWS: { key: "time" | "people" | "collections"; label: string; path: string; match: MemoriesView[] }[] = [
+  { key: "time", label: "按时间", path: "/diaries", match: ["timeline", "calendar"] },
+  { key: "people", label: "人和事", path: "/people", match: ["people"] },
+  { key: "collections", label: "收藏", path: "/collections", match: ["collections"] },
 ];
 
 export function MemoriesHeader({ current, subtitle, children }: { current: MemoriesView; subtitle?: string; children?: ReactNode }) {
   const nav = useNavigate();
+  const isTime = current === "timeline" || current === "calendar";
   return (
     <header className="sticky top-0 z-30 bg-paper-bg/90 backdrop-blur-md header-safe">
       <div className="max-w-2xl mx-auto px-4 pt-4 pb-3">
@@ -34,32 +37,47 @@ export function MemoriesHeader({ current, subtitle, children }: { current: Memor
           </button>
         </div>
         <div className="mt-3"><MemoriesSwitch current={current} /></div>
+        {/* 按时间：列表 / 月历 两种看法 */}
+        {isTime && (
+          <div className="mt-2 flex justify-end">
+            <div className="inline-flex p-0.5 rounded-full bg-paper-line/40 text-[11px]">
+              {([["timeline", "列表", "/diaries"], ["calendar", "月历", "/calendar"]] as const).map(([k, label, path]) => (
+                <button key={k} type="button"
+                  onClick={() => { if (k !== current) nav(path, { replace: true }); }}
+                  className={`px-3 py-1 rounded-full transition ${k === current ? "bg-paper-card text-paper-ink font-medium shadow-sm" : "text-paper-ink2 hover:text-paper-ink"}`}>
+                  {k === "timeline" ? "☰ " : "📅 "}{label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
         {children}
       </div>
     </header>
   );
 }
 
-// 分段切换：四个等宽，不带 emoji，选中项白底浮起
+// 分段切换：三个等宽，选中项白底浮起
 export default function MemoriesSwitch({ current }: { current: MemoriesView }) {
   const nav = useNavigate();
   return (
-    <div className="grid grid-cols-4 p-1 rounded-2xl bg-paper-line/40">
-      {VIEWS.map((v) => (
-        <button
-          key={v.key}
-          type="button"
-          onClick={() => { if (v.key !== current) nav(v.path, { replace: true }); }}
-          aria-current={v.key === current ? "page" : undefined}
-          className={`py-1.5 rounded-xl text-sm transition ${
-            v.key === current
-              ? "bg-paper-card text-paper-ink font-medium shadow-sm"
-              : "text-paper-ink2 hover:text-paper-ink"
-          }`}
-        >
-          {v.label}
-        </button>
-      ))}
+    <div className="grid grid-cols-3 p-1 rounded-2xl bg-paper-line/40">
+      {VIEWS.map((v) => {
+        const on = v.match.includes(current);
+        return (
+          <button
+            key={v.key}
+            type="button"
+            onClick={() => { if (!on) nav(v.path, { replace: true }); }}
+            aria-current={on ? "page" : undefined}
+            className={`py-1.5 rounded-xl text-sm transition ${
+              on ? "bg-paper-card text-paper-ink font-medium shadow-sm" : "text-paper-ink2 hover:text-paper-ink"
+            }`}
+          >
+            {v.label}
+          </button>
+        );
+      })}
     </div>
   );
 }

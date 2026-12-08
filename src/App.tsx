@@ -652,6 +652,7 @@ export default function App() {
               <Route path="/news" element={<NewsFeedPage />} />
         <Route path="/people" element={<PeoplePage />} />
         <Route path="/people/:id" element={<PeoplePage />} />
+              <Route path="/collections" element={<PeoplePage view="collections" />} />
         <Route
           path="/editor"
           element={<EditorPageWrapper mode="new" allDiaries={allDiaries} onUpsert={handleUpsert} onSoftDelete={handleSoftDelete} />}

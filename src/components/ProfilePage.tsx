@@ -547,16 +547,28 @@ export default function ProfilePage() {
           </div>
         </section>
 
-        {/* 知识库入口统一到「回忆 → 知识」 */}
-        <button type="button" onClick={() => nav("/people")}
-          className="w-full flex items-center gap-3 px-4 py-3 rounded-2xl bg-paper-card border border-paper-line/70 shadow-card text-left hover:shadow-cardHover transition">
-          <span className="text-xl">📚</span>
-          <span className="flex-1 min-w-0">
-            <span className="block text-sm font-medium text-paper-ink">知识</span>
-            <span className="block text-xs text-paper-ink2">我的生活、我的知识库，都搬到了「回忆 → 知识」</span>
-          </span>
-          <span className="text-paper-ink3">›</span>
-        </button>
+        {/* 🧰 工具：记账、计划、纪念日、胶囊、标签、书柜、回收站统一放这里（信息架构第 1 批） */}
+        <section className="rounded-2xl bg-paper-card border border-paper-line/70 shadow-card px-4 py-3">
+          <div className="text-xs font-medium text-paper-ink2 mb-2">🧰 工具</div>
+          <div className="grid grid-cols-4 gap-2">
+            {[
+              { icon: "💰", label: "记账", path: "/finance" },
+              { icon: "🎯", label: "计划", path: "/plans" },
+              { icon: "🎈", label: "纪念日", path: "/milestones" },
+              { icon: "🫧", label: "时光胶囊", path: "/capsule" },
+              { icon: "🏷️", label: "标签", path: "/tags" },
+              { icon: "📚", label: "书柜", path: "/shelf" },
+              { icon: "📥", label: "收藏", path: "/collections" },
+              { icon: "🗑️", label: "回收站", path: "/trash" },
+            ].map((q) => (
+              <button key={q.path} type="button" onClick={() => nav(q.path)}
+                className="flex flex-col items-center gap-1 py-2 rounded-xl hover:bg-paper-surface active:scale-95 transition">
+                <span className="text-xl leading-none">{q.icon}</span>
+                <span className="text-[11px] text-paper-ink2">{q.label}</span>
+              </button>
+            ))}
+          </div>
+        </section>
 
         {/* Tab bar — 资料 / 知识已并入「回忆 → 知识」 */}
         <div className="flex gap-1 p-1 bg-paper-card rounded-card shadow-card border border-paper-line/50">

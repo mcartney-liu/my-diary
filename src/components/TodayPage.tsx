@@ -328,50 +328,6 @@ export default function TodayPage({ diaries }: Props) {
   );
   const soon = useMemo(() => upcomingMilestones(milestones, today), [milestones, today]);
 
-  // 这一周（周一到周日）
-  const week = useMemo(() => {
-    const base = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    const offset = (base.getDay() + 6) % 7;          // 周一 = 0
-    base.setDate(base.getDate() - offset);
-    const byDate = new Map<string, Diary[]>();
-    for (const d of diaries) {
-      if (d.capsuleUnlockAt && d.capsuleUnlockAt > Date.now()) continue;
-      const arr = byDate.get(d.date) ?? []; arr.push(d); byDate.set(d.date, arr);
-    }
-    return Array.from({ length: 7 }, (_, i) => {
-      const day = new Date(base); day.setDate(base.getDate() + i);
-      const ds = fmtDate(day);
-      const list = byDate.get(ds) ?? [];
-      const mood = list.map((x) => moodById(x.moodId)).find(Boolean) ?? null;
-      return { ds, label: "一二三四五六日"[i], count: list.length, mood, isToday: ds === today, future: ds > today };
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [diaries, today]);
-  const weekCount = week.filter((d) => d.count > 0).length;
-  // 这一周的一句话：没写 → 引导；写了 → 篇数 + 最常见的心情；还能看上周对比
-  const weekSummary = useMemo(() => {
-    if (weekCount === 0) {
-      const last = diaries.filter((d) => d.date < week[0].ds).sort((a, b) => b.date.localeCompare(a.date))[0];
-      if (last) {
-        const gap = daysBetween(last.date, today);
-        return gap <= 1 ? "这周还没开始写，从今天开个头吧" : `上一篇是 ${gap} 天前，今天写几句吧`;
-      }
-      return "这周还没开始写，从今天开个头吧";
-    }
-    const counts: Record<string, number> = {};
-    let total = 0;
-    for (const d of week) {
-      total += d.count;
-      if (d.mood) counts[d.mood.id] = (counts[d.mood.id] || 0) + 1;
-    }
-    const top = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
-    const topMood = top ? MOOD_TAGS.find((m) => m.id === top[0]) : null;
-    const passed = week.filter((d) => !d.future).length;
-    const base = weekCount === passed ? `这周每天都写了 🎉 共 ${total} 篇` : `这周写了 ${weekCount} 天 · ${total} 篇`;
-    return topMood ? `${base}，大多是${topMood.icon} ${topMood.name}` : base;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [week, weekCount, diaries, today]);
-
   const prompt = PROMPTS[(dayHash(today) + promptShift) % PROMPTS.length];
 
   // 那年今日：卡片放在「回忆」里，今天页只留一行提醒
@@ -651,53 +607,7 @@ export default function TodayPage({ diaries }: Props) {
           </div>
         )}
 
-        {/* 这一周：日期 + 心情；下面一句总结，没写的时候给个引导 */}
-        {!isNewUser && (
-          <section className="card px-4 pt-4 pb-3">
-            <div className="flex items-center justify-between mb-3">
-              <span className="section-label">📅 这一周</span>
-              <button type="button" onClick={() => nav("/calendar")} className="text-[11px] text-paper-ink3 hover:text-paper-ink">月历 ›</button>
-            </div>
-            <div className="grid grid-cols-7 gap-1">
-              {week.map((d) => {
-                const dayNum = Number(d.ds.slice(8));
-                const written = d.count > 0;
-                return (
-                  <button
-                    key={d.ds}
-                    type="button"
-                    disabled={d.future}
-                    onClick={() => (written ? nav(`/calendar?date=${d.ds}`) : nav("/editor"))}
-                    className={`flex flex-col items-center gap-1 py-1 rounded-xl outline-none transition ${d.future ? "opacity-30" : "hover:bg-paper-surface"}`}
-                  >
-                    <span className={`text-[10px] ${d.isToday ? "text-paper-accent font-medium" : "text-paper-ink3"}`}>{d.isToday ? "今天" : d.label}</span>
-                    <span
-                      className={`w-9 h-9 rounded-full flex items-center justify-center transition ${
-                        d.isToday && !written ? "ring-2 ring-paper-accent/50 ring-offset-2 ring-offset-paper-card" : ""
-                      }`}
-                      style={{ background: written ? (d.mood ? d.mood.color + "55" : "rgba(139,111,71,0.15)") : "var(--paper-surface)" }}
-                    >
-                      {written
-                        ? <span className="text-lg leading-none">{d.mood ? d.mood.icon : "✏️"}</span>
-                        : <span className={`text-sm ${d.isToday ? "text-paper-ink font-medium" : "text-paper-ink3"}`}>{dayNum}</span>}
-                    </span>
-                    {d.count > 1 && <span className="text-[9px] text-paper-ink3 leading-none">×{d.count}</span>}
-                  </button>
-                );
-              })}
-            </div>
-            {/* 一句话总结 */}
-            <div className="mt-3 pt-3 border-t border-paper-line/50 flex items-center justify-between gap-2">
-              <span className="text-xs text-paper-ink2 min-w-0 truncate">{weekSummary}</span>
-              {!todayDiaries.length && (
-                <button type="button" onClick={() => nav("/editor")}
-                  className="shrink-0 text-xs px-3 py-1 rounded-full bg-paper-accent text-white hover:opacity-90 active:scale-95 transition">
-                  写今天
-                </button>
-              )}
-            </div>
-          </section>
-        )}
+        {/* 「这一周」已搬到「回忆 → 按时间」最上面（信息架构第 2 批） */}
 
         {/* 🌾 小麦这几天帮你做了什么：新认识、整理好、收藏、记住了、里程碑……（没有动态就不显示） */}
         <XiaomaiActivityCard />
@@ -823,7 +733,7 @@ export default function TodayPage({ diaries }: Props) {
         ))}
         {!newsOn && !isNewUser && (
           <button type="button" onClick={() => setNewsOn(true)} className="w-full text-center text-xs text-paper-ink3 hover:text-paper-ink py-1">
-            ＋ 在这里显示每日看点
+            ＋ 在这里显示今日灵感
           </button>
         )}
 
@@ -921,7 +831,7 @@ export default function TodayPage({ diaries }: Props) {
 const TODAY_TOUR: TourStep[] = [
   { selector: "#tour-today-write", title: "✍️ 写日记", description: "点这里写今天的日记。写完回来，小麦会回你一句话～" },
   { selector: "#tour-dock-voice", title: "🎤 语音快记", description: "不想打字？对着麦克风说几句，小麦帮你整理成日记。" },
-  { selector: "#tour-dock-memories", title: "🕰️ 回忆", description: "写过的日记都在这里：时间线、月历、小麦认识的人，还有书柜。" },
+  { selector: "#tour-dock-memories", title: "🕰️ 回忆", description: "写过的日记都在这里：时间线、月历，还有小麦记得的「人和事」和你的收藏。" },
   { selector: "#tour-dock-xiaomai", title: "🌾 小麦", description: "想不起哪天发生了什么？问小麦，它读过你所有的日记。" },
   { selector: "#tour-dock-profile", title: "👤 我的", description: "头像、主题、提醒和数据都在这里。新手指引也能在这里重看。" },
 ];

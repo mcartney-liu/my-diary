@@ -3,9 +3,9 @@ import type { NewsChannel } from "./api";
 // 今日看点：频道 / 分类样式 / 时间显示，今天页卡片和「全部看点」页共用
 // 今日看点的频道
 export const CHANNEL_META: Record<NewsChannel, { icon: string; name: string; label: string; desc: string }> = {
-  news:    { icon: "📰", name: "新闻", label: "今日看点", desc: "每天挑几条和生活有关的新闻，小麦告诉你和你有什么关系" },
+  news:    { icon: "📰", name: "新闻", label: "今日灵感", desc: "每天挑几条和生活有关的新闻，小麦告诉你和你有什么关系" },
   article: { icon: "📖", name: "好文", label: "今日好文", desc: "生活方式、随笔、人物故事，读完会想写点什么" },
-  science: { icon: "🔭", name: "科普", label: "涨知识", desc: "自然、宇宙、人体和冷知识，喜欢的可以收进知识库" },
+  science: { icon: "🔭", name: "科普", label: "涨知识", desc: "自然、宇宙、人体和冷知识，喜欢的可以收藏起来" },
   nature:  { icon: "🏞️", name: "每日一图", label: "每日一图", desc: "国家地理的风景、动物和人文摄影，看一眼放松一下" },
   culture: { icon: "🎬", name: "书影", label: "书和电影", desc: "新书、即将上映的电影和新番，周末看什么、读什么" },
   psy:     { icon: "🧠", name: "心理", label: "心理小站", desc: "情绪、关系、睡眠的小练习，今天就能试一试" },

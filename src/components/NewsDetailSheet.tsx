@@ -55,7 +55,7 @@ export default function NewsDetailSheet({
   return (
     <>
     <Modal open={open && !collecting} onClose={onClose} size="md" scrollable
-      title={<span className="text-xs font-normal text-paper-ink3">{label || "📰 今日看点"}{item.source ? ` · ${item.source}` : ""}</span>}
+      title={<span className="text-xs font-normal text-paper-ink3">{label || "📰 今日灵感"}{item.source ? ` · ${item.source}` : ""}</span>}
       footer={
         <div className="flex items-center gap-2 px-5 py-3">
           {item.link && (
@@ -63,7 +63,7 @@ export default function NewsDetailSheet({
           )}
           {/* 有正文的内容（好文 / 科普 / 心理 / 新闻）都可以收进知识库，以后问小麦能找到 */}
           {plainLen >= 40 && (
-            <button type="button" onClick={() => { setCollecting(true); trackNews(item.id, "collect"); }} className="btn-secondary flex-1 !h-10 !px-2">📥 收进知识库</button>
+            <button type="button" onClick={() => { setCollecting(true); trackNews(item.id, "collect"); }} className="btn-secondary flex-1 !h-10 !px-2">📥 收藏</button>
           )}
           <button type="button" className="btn-primary flex-1 !h-10"
             onClick={() => onWrite(item, { points: data?.points || [], question: data?.question || "" })}>

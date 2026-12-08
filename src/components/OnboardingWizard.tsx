@@ -124,7 +124,7 @@ export default function OnboardingWizard({ nickname, onComplete, onSkip }: Props
             <h2 className="text-xl font-bold text-paper-ink">
               平时对什么感兴趣？
             </h2>
-            <p className="text-sm text-paper-ink2 mt-2">多选几项，小麦帮你推荐知识库</p>
+            <p className="text-sm text-paper-ink2 mt-2">多选几项，小麦会按你的兴趣挑今日灵感</p>
             <div className="flex flex-wrap gap-2 mt-5">
               {INTEREST_OPTIONS.map(o => {
                 const active = interests.includes(o.key);
@@ -184,7 +184,7 @@ export default function OnboardingWizard({ nickname, onComplete, onSkip }: Props
               <div className="flex gap-3 p-3 rounded-xl bg-gradient-to-br from-violet-50 to-indigo-50 border border-violet-100">
                 <span className="text-xl">🕸️</span>
                 <div className="flex-1">
-                  <div className="text-sm font-medium text-paper-ink">双向链接知识库</div>
+                  <div className="text-sm font-medium text-paper-ink">小麦记得的人和事</div>
                   <div className="text-[12px] text-paper-ink3 mt-0.5">
                     小麦会帮你把日记里反复出现的人物、地点、想法整理成互相链接的知识页——这是普通日记没有的
                   </div>

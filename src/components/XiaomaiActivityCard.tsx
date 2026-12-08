@@ -46,17 +46,17 @@ export default function XiaomaiActivityCard() {
       case "linked":
         return <Row key={i} icon="🔗" onClick={() => nav("/people")}>发现了 {it.count} 个新联系：{it.pairs!.slice(0, 2).map((p) => `${p.a} ↔ ${p.b}`).join("、")}</Row>;
       case "organized":
-        return <Row key={i} icon="📚" onClick={() => nav("/people")}>整理好了 {it.count} 份资料，放进了{it.kbs!.map((k) => `「${k.title}」`).join("")}</Row>;
+        return <Row key={i} icon="📚" onClick={() => nav("/collections")}>整理好了 {it.count} 份资料，放进了{it.kbs!.map((k) => `「${k.title}」`).join("")}</Row>;
       case "pending":
-        return <Row key={i} icon="⏳" onClick={() => nav("/people")}>还有 {it.count} 份资料在整理，整理好就能问小麦了</Row>;
+        return <Row key={i} icon="⏳" onClick={() => nav("/collections")}>还有 {it.count} 份资料在整理，整理好就能问小麦了</Row>;
       case "collected":
-        return <Row key={i} icon="📥" onClick={() => nav("/people")}>这几天帮你收进知识库 {it.count} 条{it.kbs!.length > 1 ? `（${it.kbs!.map((k) => `${k.title} ${k.count}`).join(" · ")}）` : ""}</Row>;
+        return <Row key={i} icon="📥" onClick={() => nav("/collections")}>这几天帮你收藏了 {it.count} 条{it.kbs!.length > 1 ? `（${it.kbs!.map((k) => `${k.title} ${k.count}`).join(" · ")}）` : ""}</Row>;
       case "grew":
-        return <Row key={i} icon="🌱" onClick={() => nav("/people")}>{it.kbs!.map((k) => `「${k.title}」新增 ${k.count} 页`).join("，")}</Row>;
+        return <Row key={i} icon="🌱" onClick={() => nav("/collections")}>{it.kbs!.map((k) => `「${k.title}」新增 ${k.count} 页`).join("，")}</Row>;
       case "recalled":
         return <Row key={i} icon="💬" onClick={() => nav("/xiaomai")}>回答了你 {it.count} 个问题{it.diaries ? `，翻了 ${it.diaries} 篇日记` : ""}</Row>;
       case "wrote":
-        return <Row key={i} icon="✍️" onClick={() => it.diary && nav("/editor/" + it.diary.id)}>你从今日看点写下了 {it.count} 篇感想{it.diary?.title ? `，最近一篇「${it.diary.title}」` : ""}</Row>;
+        return <Row key={i} icon="✍️" onClick={() => it.diary && nav("/editor/" + it.diary.id)}>你从今日灵感写下了 {it.count} 篇感想{it.diary?.title ? `，最近一篇「${it.diary.title}」` : ""}</Row>;
       case "picked":
         return <Row key={i} icon="📰">今天从 {it.scanned} 条内容里帮你挑了 {it.count} 条</Row>;
       case "voice":

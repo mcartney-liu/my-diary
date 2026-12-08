@@ -8,6 +8,7 @@ import BottomDock from "./BottomDock";
 import { MemoriesHeader } from "./MemoriesSwitch";
 import LifeLinks from "./LifeLinks";
 import EmptyState from "./EmptyState";
+import WeekStrip from "./WeekStrip";
 
 interface Props {
   diaries: Diary[];
@@ -246,6 +247,8 @@ export default function DiaryListPage({ diaries }: Props) {
 
       {/* 日记列表 */}
       <div className="max-w-2xl mx-auto px-4 pt-3 space-y-5">
+        {/* 📅 这一周（从今天页搬来）：筛选 / 搜索时不显示 */}
+        {!hasFilter && <WeekStrip diaries={diaries} />}
         {hasFilter && (
           <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-50 border border-amber-100 text-xs">
             <span className="min-w-0 truncate text-amber-900">找到 <b>{filtered.length}</b> 篇 · {filterLabel}</span>

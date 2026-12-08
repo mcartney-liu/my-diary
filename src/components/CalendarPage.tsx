@@ -8,6 +8,7 @@ import { TEMPLATES } from "../templates";
 import OnThisDay from "./OnThisDay";
 import MoodHeatmap from "./MoodHeatmap";
 import DayList from "./DayList";
+import WeekStrip from "./WeekStrip";
 import BottomDock from "./BottomDock";
 import { MemoriesHeader } from "./MemoriesSwitch";
 import OnboardingWizard from "./OnboardingWizard";
@@ -126,6 +127,8 @@ export default function CalendarPage({ diaries, onSoftDelete }: Props) {
       <MemoriesHeader current="calendar" subtitle={`共 ${diaries.length} 篇日记`} />
 
       <main className="max-w-2xl mx-auto px-4 pt-3 space-y-4">
+          {/* 📅 这一周（从今天页搬来）：点某一天 → 月历里选中那天 */}
+          <WeekStrip diaries={diaries} onPick={(d) => { setView("monthly"); setSelectedDate(d); }} />
           {/* 视图切换 — 手机横向可滚，PC 正常 */}
           <div className="overflow-x-auto no-scrollbar -mx-1 px-1">
             <div id="tour-tabs" className="flex items-center gap-1.5">
@@ -239,23 +242,10 @@ export default function CalendarPage({ diaries, onSoftDelete }: Props) {
           </div>
         </section>
 
-        {/* 快捷入口（原顶部跑马灯）*/}
-        <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
-          {[
-            { icon: "🏷️", label: "标签", path: "/tags" },
-            { icon: "🎈", label: "纪念日", path: "/milestones" },
-            { icon: "🎯", label: "计划", path: "/plans" },
-            { icon: "💰", label: "记账", path: "/finance" },
-            { icon: "🫧", label: "时光胶囊", path: "/capsule" },
-            { icon: "🗑️", label: "回收站", path: "/trash" },
-          ].map((q) => (
-            <button key={q.path} type="button" onClick={() => nav(q.path)}
-              className="flex flex-col items-center gap-1 py-2.5 rounded-2xl bg-paper-card border border-paper-line/70 shadow-card hover:shadow-cardHover active:scale-95 transition">
-              <span className="text-xl leading-none">{q.icon}</span>
-              <span className="text-[11px] text-paper-ink2">{q.label}</span>
-            </button>
-          ))}
-        </div>
+        {/* 快捷入口（标签 / 纪念日 / 计划 / 记账 / 胶囊 / 回收站）已统一搬到「我的 → 🧰 工具」（信息架构第 1 批） */}
+        <button type="button" onClick={() => nav("/profile")} className="w-full text-center text-[11px] text-paper-ink3 hover:text-paper-ink py-1">
+          记账、计划、纪念日、时光胶囊、标签、回收站 → 在「我的 · 工具」里
+        </button>
 
         {/* On This Day */}
         <OnThisDay diaries={diaries} />
