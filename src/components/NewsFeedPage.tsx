@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { listNews, trackNews, type NewsChannel, type NewsData, type NewsItem } from "../api";
-import { CHANNEL_META, NEWS_TAG_STYLE, newsTime, newsDayTitle, openEditorWith } from "../newsMeta";
+import { CHANNEL_META, NEWS_TAG_STYLE, newsTime, newsDayTitle, openEditorWith, readNewsLocal, fetchNews } from "../newsMeta";
 import NewsDetailSheet from "./NewsDetailSheet";
 import SafeImg from "./SafeImg";
 import BottomDock from "./BottomDock";
@@ -36,15 +36,33 @@ export default function NewsFeedPage() {
 
   async function loadDay(day?: string) {
     if (loadingRef.current) return;
+    // 今天：先拿本地记住的上次内容秒开（按 day 分组），新的回来再替换
+    if (!day) {
+      const local = readNewsLocal(channel);
+      if (local?.items?.length) {
+        if (local.days?.length) setAllDays(local.days);
+        const byDay = new Map<string, NewsItem[]>();
+        for (const it of local.items) { const d = it.day || today; (byDay.get(d) || byDay.set(d, []).get(d)!).push(it); }
+        setDays((list) => (list.length ? list : [...byDay.entries()].sort((a, b) => b[0].localeCompare(a[0])).map(([d, items]) => ({ day: d, items }))));
+      }
+    }
     loadingRef.current = true; setLoading(true);
     try {
-      const r: NewsData = await listNews(false, channel, day);
+      const r: NewsData = day ? await listNews(false, channel, day) : await fetchNews(channel);
       if (r.channels?.length) setChannels(r.channels.filter((c) => c !== "quote" && c !== "psy"));
       if (r.days?.length) setAllDays(r.days);
       if ((r as any).counts) setCounts((r as any).counts);
-      const d = r.day || day || today;
-      setDays((list) => (list.some((x) => x.day === d) ? list : [...list, { day: d, items: r.items || [] }]));
-    } catch { /* 网络不好：停在这里，用户可以点「重试」 */ }
+      if (!day) {
+        // 今天的结果可能带了前几天补的：按 day 拆开，替换掉本地先显示的那份
+        if (r.items?.length) {
+          const byDay = new Map<string, NewsItem[]>();
+          for (const it of r.items) { const d = it.day || today; (byDay.get(d) || byDay.set(d, []).get(d)!).push(it); }
+          setDays([...byDay.entries()].sort((a, b) => b[0].localeCompare(a[0])).map(([d, items]) => ({ day: d, items })));
+        }
+      } else {
+        setDays((list) => (list.some((x) => x.day === day) ? list : [...list, { day, items: r.items || [] }]));
+      }
+    } catch { /* 网络不好 / 限流：继续显示已有的（本地的），用户可以点「重试」 */ }
     finally { loadingRef.current = false; setLoading(false); }
   }
   const nextDay = allDays.find((d) => !days.some((x) => x.day === d));

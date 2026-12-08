@@ -74,6 +74,10 @@ export default function NewsDetailSheet({
     >
       <div className="px-5 pt-4 pb-5 space-y-4">
         <h3 className="text-[17px] font-semibold text-paper-ink leading-relaxed">{full}</h3>
+        {/* 来源只给了标题（如 60s）：说一声，免得以为是加载失败 */}
+        {plainLen < 40 && !item.image && (
+          <p className="-mt-2 text-[11px] text-paper-ink3">这条来源只提供了标题，暂时没有更多内容{item.link ? "，可以去原文看看" : ""}</p>
+        )}
         {/* 封面大图（正文里也有同一张时，正文里那张不重复显示） */}
         <SafeImg src={item.image} className="w-full max-h-64 object-cover rounded-2xl bg-paper-surface" />
 

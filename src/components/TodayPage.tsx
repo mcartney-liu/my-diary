@@ -15,7 +15,7 @@ import { useHint } from "./useOnce";
 import BottomDock from "./BottomDock";
 import NewsDetailSheet from "./NewsDetailSheet";
 import XiaomaiActivityCard from "./XiaomaiActivityCard";
-import { CHANNEL_META, ALL_CHANNELS, NEWS_TAG_STYLE, openEditorWith, newsTime } from "../newsMeta";
+import { CHANNEL_META, ALL_CHANNELS, NEWS_TAG_STYLE, openEditorWith, newsTime, readNewsLocal, fetchNews, prefetchNews, refreshedText } from "../newsMeta";
 import SafeImg from "./SafeImg";
 import Modal from "./Modal";
 import OnboardingWizard from "./OnboardingWizard";
@@ -200,6 +200,8 @@ export default function TodayPage({ diaries }: Props) {
   // 今天页显示的频道 = 后端可用 ∩ 用户订阅（当前频道即使没订阅也保留，比如心情不好时自动切到心理）
   const shownChannels = channels.filter((c) => !subscribed || subscribed.includes(c) || c === channel);
   const newsCacheRef = useRef<Record<string, NewsData>>({});
+  // 其他频道只预取一次
+  const prefetchedRef = useRef(false);
   // 内容池：看哪一天（"" = 今天）；只能翻最近 7 天
   const [newsDay, setNewsDay] = useState("");
   const [newsOpen, setNewsOpen] = useState(false);   // 只在心情不好时用：点一下才显示
@@ -295,17 +297,27 @@ export default function TodayPage({ diaries }: Props) {
     try { localStorage.setItem("mydiary.today.news", newsOn ? "1" : "0"); } catch {}
     try { localStorage.setItem("mydiary.today.channel", channel); } catch {}
     if (!newsOn) return;
+    // 秒开：先显示内存里的 / 本地记住的上次内容，再在后台拉新的，回来了悄悄换掉；拉失败就继续显示旧的
     const ck = channel + "|" + newsDay;
-    const c = newsCacheRef.current[ck];
-    if (c) { setNews(c); return; }
-    setNews(null);
+    const local = newsCacheRef.current[ck] || (newsDay ? null : readNewsLocal(channel));
+    setNews(local);
     let cancelled = false;
-    listNews(false, channel, newsDay || undefined).then((r) => {
+    (newsDay ? listNews(false, channel, newsDay) : fetchNews(channel)).then((r) => {
       if (cancelled) return;
+      // 接口返回空（比如后台出错），但本地有旧的 → 继续用旧的
+      if (!r?.items?.length && local?.items?.length) return;
       newsCacheRef.current[ck] = r;
       setNews(r);
-      if (r.channels?.length) setChannels(r.channels);
-    }).catch(() => { if (!cancelled) setNews({ enabled: true, items: [] }); });
+      if (r.channels?.length) {
+        setChannels(r.channels);
+        // 第一个频道拿到以后，空闲时把订阅的其他频道也预取一遍
+        if (!prefetchedRef.current) { prefetchedRef.current = true; prefetchNews(r.channels, channel); }
+      }
+    }).catch(() => {
+      if (cancelled) return;
+      // 网络断了 / 限流：有旧的就继续显示旧的，没有才显示空状态
+      if (!local) setNews({ enabled: true, items: [] });
+    });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [newsOn, channel, newsDay]);
@@ -623,8 +635,10 @@ export default function TodayPage({ diaries }: Props) {
               <span className="section-label shrink-0">{CHANNEL_META[channel].icon} {CHANNEL_META[channel].label}</span>
               {news?.enabled && channel !== "psy" && (
                 <span className="text-[10px] text-paper-ink3 truncate">
-                  {news?.fetched_at && channel !== "quote" ? `${newsTime(news.fetched_at) === "刚刚" ? "刚刚" : newsTime(news.fetched_at)}更新` : newsDateLabel ? `${newsDateLabel}更新` : ""}
+                  {/* 不管多旧都先给看：标出刷新时间；今天不够、用前几天补上时说一声 */}
+                  {news?.fetched_at && channel !== "quote" ? refreshedText(news.fetched_at) : newsDateLabel ? `${newsDateLabel}更新` : ""}
                   {news?.newToday ? ` · 新增 ${news.newToday} 条` : ""}
+                  {(news as any)?.filled ? " · 先看看之前的" : ""}
                 </span>
               )}
               <span className="flex-1" />

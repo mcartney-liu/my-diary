@@ -107,6 +107,8 @@ export default {
       ctx.waitUntil(autoIngestLifeKbs(env).catch(e => console.error("[cron] auto ingest fail:", e.message)));
       // 今日看点内容池：超过 7 天的正文 / 图片链接清掉，只留目录
       ctx.waitUntil(purgeNewsPool(env));
+      // 今日灵感：后台把各频道准备好（用户打开时直接读，不用等抓来源和 AI）
+      ctx.waitUntil(refreshAllNewsChannels(env).catch(e => console.error('[cron] news refresh fail:', e.message)));
     }
   },
   async fetch(request, env, ctx) {
@@ -3643,72 +3645,51 @@ async function handleXiaomaiActivity(request, env) {
   return json({ days, items });
 }
 
-// ===== GET /api/news — 「今天」页的今日看点 =====
-async function handleNews(request, env, _JWT_SECRET, _params, ctx) {
-  const user = await authUser(request, jwtSecrets(env));
-  if (!user) return json({ error: 'unauthorized' }, 401);
-  const q = new URL(request.url).searchParams;
-  const channel = NEWS_CHANNELS.includes(q.get('channel')) ? q.get('channel') : 'news';
-  const channels = newsChannelsAvailable(env);
-  // 🌙 一句话：本地句库，不走网络
-  if (channel === 'quote') {
-    const d = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
-    return json({ enabled: true, channel, channels, items: await dailyQuoteWithHitokoto(d, ctx), tip: '', picked: false, date: d, updated: '', wallpaper: await dailyWallpaper(env, d, ctx) });
-  }
+// ===== 今日灵感：后台刷新 + 秒开（先返回池子里已有的，再在后台更新）=====
+// 原则：用户打开时只读数据库；抓来源、调 AI 都在后台（定时任务 / waitUntil）做，失败也不影响用户看到内容
+const NEWS_STALE_MS = 30 * 60_000;     // 超过 30 分钟算旧了，后台刷新一次
+const NEWS_REFRESH_LOCK_MS = 3 * 60_000; // 同一频道 3 分钟内只刷新一次（防止很多人同时打开重复调 AI）
+let NEWS_META_READY = false;
+async function ensureNewsMeta(env) {
+  if (NEWS_META_READY) return;
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS news_meta (
+    channel TEXT PRIMARY KEY, refreshed_at INTEGER, started_at INTEGER, tip TEXT, date TEXT, updated TEXT, sources TEXT, error TEXT)`).run();
+  NEWS_META_READY = true;
+}
+async function getNewsMeta(env, channel) {
+  try { await ensureNewsMeta(env); return await env.DB.prepare('SELECT * FROM news_meta WHERE channel = ?').bind(channel).first(); } catch { return null; }
+}
+
+// 抓来源 → 只让小麦处理没见过的 → 追加进今天的池子；结果记在 news_meta。失败只记错误，不抛
+async function refreshNewsChannel(env, channel, ctx) {
   const sources = newsSourceList(env, channel);
-  const today = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
-  if (!sources.length && channel === 'psy') {
-    return json({ enabled: true, channel, channels, items: psyLocalItems(today), tip: '', picked: false, date: today, updated: '' });
-  }
-  if (!sources.length) return json({ enabled: false, channel, channels, items: [] });
+  if (!sources.length) return { ok: false, error: 'no sources' };
+  await ensureNewsPool(env); await ensureNewsMeta(env);
+  // 抢锁：别人刚开始刷新就不再重复
+  const now = Date.now();
+  const lock = await env.DB.prepare(
+    `INSERT INTO news_meta (channel, started_at) VALUES (?, ?)
+     ON CONFLICT(channel) DO UPDATE SET started_at = excluded.started_at
+     WHERE news_meta.started_at IS NULL OR news_meta.started_at < ?`
+  ).bind(channel, now, now - NEWS_REFRESH_LOCK_MS).run().catch(() => null);
+  if (lock && lock.meta && lock.meta.changes === 0) return { ok: false, skipped: true };
 
-  const cache = caches.default;
-  const cacheKey = new Request('https://cache.mydiary.internal/news-v10?ch=' + channel + '&src=' + encodeURIComponent(sources.join('|')));
-  const hit = await cache.match(cacheKey);
-  // ?fresh=1：缓存超过 10 分钟才重新拉，避免很多人连点导致反复调 AI
-  const fresh = q.get('fresh') === '1';
-  if (hit) {
-    const cached = await hit.json();
-    const age = Date.now() - Number(cached?.fetched_at || 0);
-    if (!fresh || age < 10 * 60_000) return json({ ...cached, channels });
-  }
-
-  // ?day=YYYY-MM-DD：看往期（最近 7 天）；不传就是今天
   const today2 = bjDay();
-  const reqDay = /^\d{4}-\d{2}-\d{2}$/.test(q.get('day') || '') ? q.get('day') : today2;
-  const minDay = bjDay(Date.now(), NEWS_POOL_DAYS - 1);
-  const days = Array.from({ length: NEWS_POOL_DAYS }, (_, k) => bjDay(Date.now(), k));
-  if (reqDay < minDay || reqDay > today2) return json({ enabled: true, channel, channels, items: [], days, day: reqDay, error: '只能看最近 7 天' });
-  // 最近 7 天每天的条数（「全部看点」页的分组标题用）
-  const dayCounts = async () => {
-    try {
-      const r = await env.DB.prepare('SELECT day, COUNT(*) AS n FROM news_items WHERE channel = ? AND day >= ? AND light >= 0 GROUP BY day').bind(channel, minDay).all();
-      return Object.fromEntries((r.results || []).map((x) => [x.day, x.n]));
-    } catch { return {}; }
-  };
-  if (reqDay !== today2) {
-    try {
-      await ensureNewsPool(env);
-      const rows = await env.DB.prepare('SELECT * FROM news_items WHERE channel = ? AND day = ? AND light >= 0 ORDER BY COALESCE(pub_ts, first_seen) DESC LIMIT 80').bind(channel, reqDay).all();
-      return json({ enabled: true, channel, channels, items: (rows.results || []).map((r) => poolRowToItem(r)), picked: true, date: reqDay, day: reqDay, days, total: rows.results?.length || 0, counts: await dayCounts() });
-    } catch (e) {
-      return json({ enabled: true, channel, channels, items: [], day: reqDay, days, error: e.message });
-    }
-  }
-
   try {
-    // 多个来源并行拉，单个失败不影响其他
     const results = await Promise.allSettled(sources.map((u) => fetchNewsSource(env, u)));
     const ok = [], errors = [];
     results.forEach((r, i) => r.status === 'fulfilled' ? ok.push(r.value) : errors.push(`${new URL(sources[i]).hostname}: ${r.reason?.message || r.reason}`));
-    if (errors.length) console.error('[news] 部分来源失败:', errors.join(' | '));
-    if (!ok.length) return json({ enabled: true, items: [], error: errors.join(' | ').slice(0, 200) });
-
-    // 合并 + 去重（标题前 14 个字相同算同一条），每个来源轮流取，避免一个来源占满；内容池模式下多看一些（40 条）
+    if (errors.length) console.error('[news] 部分来源失败:', channel, errors.join(' | '));
+    if (!ok.length) {
+      await env.DB.prepare('UPDATE news_meta SET started_at = NULL, error = ? WHERE channel = ?').bind(errors.join(' | ').slice(0, 300), channel).run();
+      return { ok: false, error: errors.join(' | ') };
+    }
+    // 60s 只有一句话标题、没正文：有带正文的来源拉成功时，60s 只提供「每日微语」和日期，不进列表
+    const listSources = ok.some((r) => r.type !== '60s') ? ok.filter((r) => r.type !== '60s') : ok;
     const seen = new Set(), items = [];
-    const maxLen = Math.max(...ok.map((r) => r.items.length));
+    const maxLen = Math.max(...listSources.map((r) => r.items.length));
     for (let k = 0; k < maxLen && items.length < 40; k++) {
-      for (const r of ok) {
+      for (const r of listSources) {
         const n = r.items[k];
         if (!n) continue;
         const key = n.title.replace(/\s/g, '').slice(0, 14);
@@ -3721,73 +3702,147 @@ async function handleNews(request, env, _JWT_SECRET, _params, ctx) {
     const updated = ok.map((r) => r.updated).filter(Boolean).sort().pop() || '';
     const fetchStart = Date.now();
 
-    // ===== 内容池：只让小麦处理没见过的，追加进今天的池子 =====
-    let poolItems = null, total = 0;
+    const keyed = items.map((n) => ({ ...n, _id: newsKey(channel, n.title) }));
+    const ids = keyed.map((n) => n._id);
+    const existing = new Set();
+    for (let k = 0; k < ids.length; k += 50) {
+      const part = ids.slice(k, k + 50);
+      const r = await env.DB.prepare(`SELECT id FROM news_items WHERE id IN (${part.map(() => '?').join(',')})`).bind(...part).all();
+      for (const x of r.results || []) existing.add(x.id);
+    }
+    const fresh = keyed.filter((n) => !existing.has(n._id)).slice(0, 20);
+    if (fresh.length) {
+      const picked = await pickNewsWithXiaomai(env, fresh, channel).catch(() => null);
+      // AI 挂了也照样入池（按关键词打分类、没有点评），保证有内容
+      const chosen = picked
+        ? picked.map((p) => ({ ...p, _id: newsKey(channel, p.full || p.title) }))
+        : fresh.slice(0, 12).map((n) => ({ ...n, full: n.title, tag: channel === 'news' ? guessNewsTag(n.title) : (CHANNEL_TAGS[channel]?.[0] || ''), light: true }));
+      const chosenIds = new Set(chosen.map((c) => c._id));
+      const stmts = chosen.map((c, idx) => env.DB.prepare(
+        `INSERT OR IGNORE INTO news_items (id, channel, day, first_seen, title, full, link, source, tag, say, light, image, summary, pub_ts)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+      ).bind(c._id, channel, today2, fetchStart + (chosen.length - idx), String(c.title || '').slice(0, 120), String(c.full || c.title || '').slice(0, 200),
+        c.link || '', String(c.source || '').slice(0, 40), c.tag || '', String(c.say || '').slice(0, 80), c.light === false ? 0 : 1,
+        c.image || '', String(c.summary || '').slice(0, 2500), Number(c.published) > 0 && Number(c.published) <= Date.now() + 3600_000 ? Number(c.published) : null));
+      // 小麦没挑上的记个占位（light = -1），下次不再交给它
+      if (picked) for (const n of fresh) if (!chosenIds.has(n._id)) stmts.push(env.DB.prepare(
+        `INSERT OR IGNORE INTO news_items (id, channel, day, first_seen, title, light) VALUES (?,?,?,?,?,-1)`
+      ).bind(n._id, channel, today2, fetchStart, String(n.title || '').slice(0, 120)));
+      if (stmts.length) await env.DB.batch(stmts);
+    }
+    await env.DB.prepare('UPDATE news_meta SET refreshed_at = ?, started_at = NULL, tip = ?, date = ?, updated = ?, sources = ?, error = ? WHERE channel = ?')
+      .bind(Date.now(), tip, date, updated, ok.map((r) => r.type).join(','), errors.join(' | ').slice(0, 300) || null, channel).run();
+    // 记住「那天的新闻」（只存新闻频道）
+    if (channel === 'news' && date) {
+      const top = await env.DB.prepare('SELECT title, tag, link, image FROM news_items WHERE channel = ? AND day = ? AND light >= 0 ORDER BY COALESCE(pub_ts, first_seen) DESC LIMIT 5').bind(channel, today2).all().catch(() => null);
+      if (top?.results?.length) await saveNewsSnapshot(env, date, top.results, tip).catch((e) => console.warn('[news] 快照保存失败:', e.message));
+    }
+    return { ok: true, added: fresh.length };
+  } catch (e) {
+    console.error('[news] 刷新失败:', channel, e.message);
+    await env.DB.prepare('UPDATE news_meta SET started_at = NULL, error = ? WHERE channel = ?').bind(String(e.message).slice(0, 300), channel).run().catch(() => {});
+    return { ok: false, error: e.message };
+  }
+}
+
+// 定时任务：所有配了来源的频道都在后台准备好（用户打开时直接读）
+async function refreshAllNewsChannels(env) {
+  for (const ch of NEWS_CHANNELS) {
+    if (ch === 'quote' || !newsSourceList(env, ch).length) continue;
+    try { await refreshNewsChannel(env, ch); } catch (e) { console.warn('[cron] news refresh fail:', ch, e.message); }
+  }
+}
+
+// 读池子：先拿今天的；不够就往前几天补（最多 7 天），保证有内容可看
+async function readNewsPool(env, channel, day, since, fill = true) {
+  await ensureNewsPool(env);
+  const r = await env.DB.prepare('SELECT * FROM news_items WHERE channel = ? AND day = ? AND light >= 0 ORDER BY COALESCE(pub_ts, first_seen) DESC LIMIT 80').bind(channel, day).all();
+  let rows = r.results || [];
+  let filled = false;
+  if (fill && rows.length < 6) {
+    const minDay = bjDay(Date.now(), NEWS_POOL_DAYS - 1);
+    const more = await env.DB.prepare('SELECT * FROM news_items WHERE channel = ? AND day < ? AND day >= ? AND light >= 0 ORDER BY day DESC, COALESCE(pub_ts, first_seen) DESC LIMIT ?')
+      .bind(channel, day, minDay, 30 - rows.length).all();
+    if (more.results?.length) { rows = rows.concat(more.results); filled = true; }
+  }
+  return { items: rows.map((x) => poolRowToItem(x, since)), filled };
+}
+
+// ===== GET /api/news — 「今天」页的今日灵感 =====
+async function handleNews(request, env, _JWT_SECRET, _params, ctx) {
+  const user = await authUser(request, jwtSecrets(env));
+  if (!user) return json({ error: 'unauthorized' }, 401);
+  const q = new URL(request.url).searchParams;
+  const channel = NEWS_CHANNELS.includes(q.get('channel')) ? q.get('channel') : 'news';
+  const channels = newsChannelsAvailable(env);
+  // 🌙 一句话：本地句库 + 一言（一天一份缓存），不调 AI
+  if (channel === 'quote') {
+    const d = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+    return json({ enabled: true, channel, channels, items: await dailyQuoteWithHitokoto(d, ctx), tip: '', picked: false, date: d, updated: '', wallpaper: await dailyWallpaper(env, d, ctx) });
+  }
+  const sources = newsSourceList(env, channel);
+  const today = bjDay();
+  if (!sources.length && channel === 'psy') {
+    return json({ enabled: true, channel, channels, items: psyLocalItems(today), tip: '', picked: false, date: today, updated: '' });
+  }
+  if (!sources.length) return json({ enabled: false, channel, channels, items: [] });
+
+  // ?day=YYYY-MM-DD：看往期（最近 7 天）；不传就是今天
+  const reqDay = /^\d{4}-\d{2}-\d{2}$/.test(q.get('day') || '') ? q.get('day') : today;
+  const minDay = bjDay(Date.now(), NEWS_POOL_DAYS - 1);
+  const days = Array.from({ length: NEWS_POOL_DAYS }, (_, k) => bjDay(Date.now(), k));
+  if (reqDay < minDay || reqDay > today) return json({ enabled: true, channel, channels, items: [], days, day: reqDay, error: '只能看最近 7 天' });
+  const dayCounts = async () => {
     try {
-      await ensureNewsPool(env);
-      const keyed = items.map((n) => ({ ...n, _id: newsKey(channel, n.title) }));
-      const ids = keyed.map((n) => n._id);
-      const existing = new Set();
-      for (let k = 0; k < ids.length; k += 50) {
-        const part = ids.slice(k, k + 50);
-        const r = await env.DB.prepare(`SELECT id FROM news_items WHERE id IN (${part.map(() => '?').join(',')})`).bind(...part).all();
-        for (const x of r.results || []) existing.add(x.id);
-      }
-      const fresh = keyed.filter((n) => !existing.has(n._id)).slice(0, 20);
-      if (fresh.length) {
-        const picked = await pickNewsWithXiaomai(env, fresh, channel).catch(() => null);
-        const chosen = picked
-          ? picked.map((p) => ({ ...p, _id: newsKey(channel, p.full || p.title) }))
-          : fresh.slice(0, 12).map((n) => ({ ...n, full: n.title, tag: channel === 'news' ? guessNewsTag(n.title) : (CHANNEL_TAGS[channel]?.[0] || ''), light: true }));
-        // 小麦没挑上的也记下 id（标记为已处理），下次刷新不再重复交给它
-        const chosenIds = new Set(chosen.map((c) => c._id));
-        const stmts = chosen.map((c, idx) => env.DB.prepare(
-          `INSERT OR IGNORE INTO news_items (id, channel, day, first_seen, title, full, link, source, tag, say, light, image, summary, pub_ts)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
-        ).bind(c._id, channel, today2, fetchStart + (chosen.length - idx), String(c.title || '').slice(0, 120), String(c.full || c.title || '').slice(0, 200),
-          c.link || '', String(c.source || '').slice(0, 40), c.tag || '', String(c.say || '').slice(0, 80), c.light === false ? 0 : 1,
-          c.image || '', String(c.summary || '').slice(0, 2500), Number(c.published) > 0 && Number(c.published) <= Date.now() + 3600_000 ? Number(c.published) : null));
-        for (const n of fresh) if (!chosenIds.has(n._id)) stmts.push(env.DB.prepare(
-          `INSERT OR IGNORE INTO news_items (id, channel, day, first_seen, title, light) VALUES (?,?,?,?,?,-1)`
-        ).bind(n._id, channel, today2, fetchStart, String(n.title || '').slice(0, 120)));
-        if (stmts.length) await env.DB.batch(stmts);
-      }
-      // light = -1 是「小麦没挑上」的占位，不给用户看
-      const rows = await env.DB.prepare('SELECT * FROM news_items WHERE channel = ? AND day = ? AND light >= 0 ORDER BY COALESCE(pub_ts, first_seen) DESC LIMIT 80').bind(channel, today2).all();
-      poolItems = (rows.results || []).map((r) => poolRowToItem(r, fetchStart));
-      total = poolItems.length;
-    } catch (e) {
-      console.error('[news-pool] 失败，退回旧逻辑:', e.message);
+      const r = await env.DB.prepare('SELECT day, COUNT(*) AS n FROM news_items WHERE channel = ? AND day >= ? AND light >= 0 GROUP BY day').bind(channel, minDay).all();
+      return Object.fromEntries((r.results || []).map((x) => [x.day, x.n]));
+    } catch { return {}; }
+  };
+
+  try {
+    const meta = await getNewsMeta(env, channel);
+    const refreshedAt = Number(meta?.refreshed_at || 0);
+    const stale = Date.now() - refreshedAt > NEWS_STALE_MS;
+    // 「新」= 最近一次刷新进来的
+    const since = refreshedAt ? refreshedAt - 5 * 60_000 : 0;
+
+    // 往期：只读
+    if (reqDay !== today) {
+      const { items } = await readNewsPool(env, channel, reqDay, 0, false);
+      return json({ enabled: true, channel, channels, items, picked: true, date: reqDay, day: reqDay, days, total: items.length, counts: await dayCounts() });
     }
 
-    let outItems = poolItems;
-    let pickedFlag = true;
-    if (!outItems || !outItems.length) {
-      // 内容池不可用（建表失败等）→ 和原来一样直接挑 12 条
-      const picked = await pickNewsWithXiaomai(env, items.slice(0, 20), channel).catch(() => null);
-      pickedFlag = !!picked;
-      outItems = picked || items.slice(0, 12).map((n) => ({ ...n, tag: channel === 'news' ? guessNewsTag(n.title) : (CHANNEL_TAGS[channel]?.[0] || ''), light: true }));
-      total = outItems.length;
+    let { items, filled } = await readNewsPool(env, channel, today, since);
+    let refreshing = false;
+    if (!items.length) {
+      // 池子是空的（新部署 / 第一次）：这一次只能现场刷一次（最多等一次），之后都走后台
+      await refreshNewsChannel(env, channel, ctx);
+      ({ items, filled } = await readNewsPool(env, channel, today, Date.now() - 10 * 60_000));
+    } else if (stale) {
+      // 先把已有的返回，后台再刷新（用户不用等抓来源和 AI）
+      refreshing = true;
+      ctx?.waitUntil?.(refreshNewsChannel(env, channel, ctx).catch(() => {}));
     }
-    const out = {
-      enabled: true,
-      channel,
-      items: channel === 'psy' ? [...outItems, ...psyLocalItems(today)].slice(0, 40) : outItems,
-      tip, picked: pickedFlag,
-      date,            // 新闻是哪天的（60s 一般上午才更新，早上看到的可能是昨天的）
-      updated,
-      day: today2, days, total,
-      newToday: poolItems ? poolItems.filter((x) => x.isNew).length : 0,
-      sources: ok.map((r) => r.type),
-      fetched_at: Date.now(),
-    };
-    // 记住「那天的新闻」（只存新闻频道）：每天一份快照（所有用户共用），以后 On This Day 里能看到那天发生了什么
-    if (channel === 'news' && out.date && out.items.length) ctx?.waitUntil?.(saveNewsSnapshot(env, out.date, out.items.slice(0, 5), out.tip).catch((e) => console.warn('[news] 快照保存失败:', e.message)));
-    ctx?.waitUntil?.(cache.put(cacheKey, new Response(JSON.stringify(out), { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'max-age=1800' } })));
-    return json({ ...out, channels, counts: await dayCounts() });
+    const m2 = items.length ? meta : await getNewsMeta(env, channel);
+    if (channel === 'psy') items = [...items, ...psyLocalItems(today)].slice(0, 40);
+    const todayCount = items.filter((x) => x.day === today).length;
+    return json({
+      enabled: true, channel, channels,
+      items,
+      tip: m2?.tip || '', picked: true,
+      date: m2?.date || '', updated: m2?.updated || '',
+      day: today, days, total: todayCount,
+      newToday: items.filter((x) => x.isNew && x.day === today).length,
+      // 今天不够、用前几天补上了：前端可以提示「先看看之前的」
+      filled, refreshing,
+      error: m2?.error && !items.length ? m2.error : undefined,
+      sources: String(m2?.sources || '').split(',').filter(Boolean),
+      fetched_at: Number(m2?.refreshed_at || 0) || undefined,
+      counts: await dayCounts(),
+    });
   } catch (e) {
     console.error('[news] 失败:', e.message);
-    return json({ enabled: true, items: [], error: e.message });
+    return json({ enabled: true, channel, channels, items: channel === 'psy' ? psyLocalItems(today) : [], error: e.message });
   }
 }
 

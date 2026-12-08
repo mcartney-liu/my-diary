@@ -1,4 +1,54 @@
-import type { NewsChannel } from "./api";
+import type { NewsChannel, NewsData } from "./api";
+import { listNews } from "./api";
+
+// ===== 今日灵感：本地缓存（打开立刻有内容，新的回来再悄悄换掉）=====
+// 每个频道存一份上次的结果在 localStorage；接口失败 / 限流 / 网络断了，也继续显示这份
+const NEWS_LS = (ch: NewsChannel) => `mydiary.news.v1.${ch}`;
+const NEWS_MAX_AGE = 7 * 86400_000;   // 本地缓存最多用 7 天
+export function readNewsLocal(ch: NewsChannel): NewsData | null {
+  try {
+    const raw = localStorage.getItem(NEWS_LS(ch));
+    if (!raw) return null;
+    const v = JSON.parse(raw) as { at: number; data: NewsData };
+    if (!v?.data || Date.now() - v.at > NEWS_MAX_AGE) return null;
+    // 本地的「新」标记都不算新了
+    return { ...v.data, items: (v.data.items || []).map((x) => ({ ...x, isNew: false })), newToday: 0 };
+  } catch { return null; }
+}
+function writeNewsLocal(ch: NewsChannel, data: NewsData) {
+  try {
+    // 正文很长，存进 localStorage 只留前 600 字（详情里会显示这份，够用）
+    const slim = { ...data, items: (data.items || []).slice(0, 40).map((x) => ({ ...x, summary: (x.summary || "").slice(0, 600) })) };
+    localStorage.setItem(NEWS_LS(ch), JSON.stringify({ at: Date.now(), data: slim }));
+  } catch { /* 存不下就算了 */ }
+}
+const inflight = new Map<NewsChannel, Promise<NewsData>>();
+/** 拉一次接口：同一频道并发只请求一次；成功（且有内容）就写进本地；失败抛出，调用方继续用本地的 */
+export function fetchNews(ch: NewsChannel): Promise<NewsData> {
+  const cur = inflight.get(ch);
+  if (cur) return cur;
+  const p = listNews(false, ch).then((r) => {
+    if (r?.items?.length) writeNewsLocal(ch, r);
+    return r;
+  }).finally(() => inflight.delete(ch));
+  inflight.set(ch, p);
+  return p;
+}
+/** 空闲时把其他频道也拉一遍，切过去就不用等 */
+export function prefetchNews(chs: NewsChannel[], except?: NewsChannel) {
+  const run = () => chs.filter((c) => c !== except && c !== "quote").forEach((c, i) => setTimeout(() => fetchNews(c).catch(() => {}), i * 800));
+  const ric = (window as any).requestIdleCallback as ((cb: () => void, o?: any) => void) | undefined;
+  if (ric) ric(run, { timeout: 4000 }); else setTimeout(run, 1500);
+}
+/** 「刷新于 N 分钟前」 */
+export function refreshedText(ts?: number): string {
+  if (!ts) return "";
+  const min = Math.floor((Date.now() - ts) / 60000);
+  if (min < 1) return "刚刚更新";
+  if (min < 60) return `${min} 分钟前更新`;
+  if (min < 24 * 60) return `${Math.floor(min / 60)} 小时前更新`;
+  return `${Math.floor(min / 1440)} 天前更新`;
+}
 
 // 今日看点：频道 / 分类样式 / 时间显示，今天页卡片和「全部看点」页共用
 // 今日看点的频道
