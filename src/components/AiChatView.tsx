@@ -116,7 +116,7 @@ function SessionRow({ s, activeId, onSwitch, onDelete, source }: { s: Session; a
         <div className="text-[11px] text-paper-ink2 mt-0.5 truncate flex items-center gap-1.5">
           {/* 来源标签：问的是日记，还是哪个知识库 */}
           <span className={`shrink-0 px-1.5 rounded ${(s.source_type || "diary") === "wiki" ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-800"}`}>
-            {source || ((s.source_type || "diary") === "wiki" ? "📥 收藏" : "📖 日记")}
+            {source || ((s.source_type || "diary") === "wiki" ? "📚 知识库" : "📖 日记")}
           </span>
           {s.default_web_search && <span className="shrink-0 text-blue-600">🌐</span>}
           <span className="truncate">{s.msgs.length} 条 · {sessionTime(s)}</span>
@@ -342,7 +342,7 @@ export default function AiChatView() {
               ...s,
               msgs: [...s.msgs, {
                 role: "ai", source_type: "wiki",
-                content: "我这边只帮你建收藏夹，已经帮你建好啦 ✅\n\n去「回忆 → 收藏」看详情、放内容，或者选一个收藏夹开始提问～",
+                content: "我这边只帮你创建知识库，已经帮你建好啦 ✅\n\n去「回忆 → 知识库」看详情、汇入资料，或者选一个知识库开始提问～",
               }],
             }));
             setLoading(false);
@@ -451,13 +451,13 @@ export default function AiChatView() {
                   msgs: [...s.msgs, {
                     role: "ai", source_type: "wiki", kb_title: newKb.title,
                     content:
-                      `🎉 搞定！已为你创建收藏夹「**${newKb.title}**」\n\n` +
+                      `🎉 搞定！已为你创建「**${newKb.title}**」知识库\n\n` +
                       (createdCats.length > 0
                         ? `📂 分类 ${createdCats.length} 个：\n` +
                           createdCats.map((c) => `  • ${c.name}${c.template_key ? "（" + c.template_key + "）" : ""}`).join("\n") +
                           "\n\n📋 每个分类都配好了模板，可以直接往里面汇入资料！"
-                        : "\n\n✅ 收藏夹已就绪，可以往里放内容了！") +
-                      `\n\n💡 去「回忆 → 收藏」看详情，或者直接在这里开始提问～`,
+                        : "\n\n✅ 知识库已就绪，可以汇入资料了！") +
+                      `\n\n💡 去「回忆 → 知识库」看详情，或者直接在这里开始提问～`,
                   }],
                 }));
               } catch (e: any) {
@@ -465,7 +465,7 @@ export default function AiChatView() {
                   ...s,
                   msgs: [...s.msgs, {
                     role: "ai", source_type: "wiki",
-                    content: `❌ 创建失败：${e?.message || "未知错误"}\n\n可以再试一次，或者去「回忆 → 收藏」手动创建。`,
+                    content: `❌ 创建失败：${e?.message || "未知错误"}\n\n可以再试一次，或者去「回忆 → 知识库」手动创建。`,
                   }],
                 }));
                 setCreatingKb(null);
@@ -474,7 +474,7 @@ export default function AiChatView() {
               return;
             } else {
               // AI 正常聊天回复
-              const reply = aiJson?.text || aiJson?.reply || aiRaw || "好的，请告诉我收藏夹的名字和用途～";
+              const reply = aiJson?.text || aiJson?.reply || aiRaw || "好的，请告诉我知识库名字和用途～";
               updateActive((s) => ({
                 ...s,
                 msgs: [...s.msgs, { role: "ai", source_type: "wiki", content: reply }],
@@ -488,7 +488,7 @@ export default function AiChatView() {
               ...s,
               msgs: [...s.msgs, {
                 role: "ai", source_type: "wiki",
-                content: "好的！请直接告诉我：**收藏夹名字**和**它是干嘛的**，比如「路亚笔记，记录钓鱼经验和装备评测」",
+                content: "好的！请直接告诉我：**知识库名字**和**它是干嘛的**，比如「路亚笔记，记录钓鱼经验和装备评测」",
               }],
             }));
             setLoading(false);
@@ -500,7 +500,7 @@ export default function AiChatView() {
         if (!active.kb_id) {
           updateActive((s) => ({
             ...s,
-            msgs: [...s.msgs, { role: 'ai', content: '请先选择一个收藏夹 💡', sources: [], source_type: 'wiki' }],
+            msgs: [...s.msgs, { role: 'ai', content: '请先选择一个知识库 💡', sources: [], source_type: 'wiki' }],
           }));
           setLoading(false);
           return;
@@ -508,7 +508,7 @@ export default function AiChatView() {
         const forceCollect = !!forceImportMode || collectionMode;
         // forceImportMode(收集气泡点击) OR webSearchMode(用户开关) OR active.default_web_search(默认)
         const useWebSearch = forceCollect || webSearchMode;
-        const kbTitle = activeKb?.title || '这个收藏夹';
+        const kbTitle = activeKb?.title || '这个知识库';
 
         // ===== import_mode 判断：优先用参数，其次看 collectionMode state =====
         // forceImportMode 解决 React state 异步更新时序问题（气泡点击后立即 send）
@@ -546,7 +546,7 @@ export default function AiChatView() {
 
         // check-match low → 弹 ConfirmDialog（简化：直接在 AI 回答里告诉用户）
         if (res.need_confirm) {
-          resAnswer = `⚠️ ${res.match_reason || '这个问题和当前收藏夹的主题不太相关'}\n\n你要不要让我继续按「${kbTitle}」的分类和范本整理成可以汇入的内容？`;
+          resAnswer = `⚠️ ${res.match_reason || '这个问题和当前知识库主题不太相关'}\n\n你要不要让我继续按「${kbTitle}」的分类和范本整理成可以汇入的内容？`;
         }
 
         // AI 回答里记住这次用的联网开关 + import_mode 相关字段
@@ -910,7 +910,7 @@ export default function AiChatView() {
   const wikiSuggestions = useMemo(() => {
     const lastAi = [...(active?.msgs ?? [])].reverse().find((m) => m.role === "ai" && !m.streaming);
     if (lastAi?.suggest?.length) return lastAi.suggest.slice(0, 3);
-    const name = activeKb?.title?.replace(/^\p{Extended_Pictographic}\s*/u, "") || "这个收藏夹";
+    const name = activeKb?.title?.replace(/^\p{Extended_Pictographic}\s*/u, "") || "这个知识库";
     return [`「${name}」里都有什么？`, "最近收进来的是什么？", "帮我总结一下重点"];
   }, [active?.msgs, activeKb?.title]);
 
@@ -942,7 +942,7 @@ export default function AiChatView() {
                 activeType === "wiki" ? "bg-paper-card text-paper-ink font-medium shadow-sm" : "text-paper-ink2 hover:text-paper-ink"
               }`}
             >
-              问收藏
+              问知识库
             </button>
           </div>
           {/* 知识库模式：KB 下拉 —— 永远不空 */}
@@ -954,9 +954,9 @@ export default function AiChatView() {
                 if (v && v !== "__none__") { setKbForActive(v); }
               }}
               className="h-7 text-xs border border-paper-line/70 bg-paper-card rounded-full px-2 text-paper-ink2 min-w-0 max-w-[140px] focus:outline-none focus:border-paper-ink"
-              title="选择收藏夹"
+              title="选择知识库"
             >
-              <option value="__none__" disabled>选收藏夹…</option>
+              <option value="__none__" disabled>选知识库…</option>
               {kbs.map((kb) => (
                 <option key={kb.id} value={kb.id}>{kb.title}</option>
               ))}
@@ -989,7 +989,7 @@ export default function AiChatView() {
               return list.map((s) => {
                 const kb = s.kb_id ? kbs.find((k) => k.id === s.kb_id) : null;
                 const src = (s.source_type || "diary") === "wiki"
-                  ? (kb ? (/^\p{Extended_Pictographic}/u.test(kb.title) ? kb.title : `📚 ${kb.title}`) : "📥 收藏")
+                  ? (kb ? (/^\p{Extended_Pictographic}/u.test(kb.title) ? kb.title : `📚 ${kb.title}`) : "📚 知识库")
                   : "📖 日记";
                 return <SessionRow key={s.id} s={s} activeId={activeId} onSwitch={switchSession} onDelete={deleteSession} source={src} />;
               });
@@ -1029,12 +1029,12 @@ export default function AiChatView() {
         {active?.msgs.length === 0 && activeType === "wiki" && !activeKb && (
           <div className="space-y-3">
             <div className="pt-4 text-center">
-              <div className="text-base font-semibold text-paper-ink">想问哪个收藏夹？</div>
+              <div className="text-base font-semibold text-paper-ink">想问哪个知识库？</div>
               <div className="text-xs text-paper-ink2 mt-1">
-                {kbs.length > 0 ? "选一个，我在里面帮你找" : "还没有收藏夹，去「回忆 → 收藏」建一个吧"}
+                {kbs.length > 0 ? "选一个，我在里面帮你找" : "还没有知识库，去「回忆 → 知识库」建一个吧"}
               </div>
               {kbs.length === 0 && (
-                <button type="button" onClick={() => nav("/collections")} className="mt-3 text-xs px-3 py-1.5 rounded-full bg-paper-accent text-white">去建收藏夹</button>
+                <button type="button" onClick={() => nav("/collections")} className="mt-3 text-xs px-3 py-1.5 rounded-full bg-paper-accent text-white">去建知识库</button>
               )}
             </div>
 
@@ -1066,7 +1066,7 @@ export default function AiChatView() {
             {/* 官方库标题自带 emoji（「📚 红楼梦研究」），这里不再额外加，避免出现两个 📚 */}
             <div className="text-base font-semibold text-paper-ink">{/^\p{Extended_Pictographic}/u.test(activeKb.title) ? activeKb.title : `📚 ${activeKb.title}`}</div>
             {activeKb.description && <div className="text-xs text-paper-ink2 mt-1 max-w-sm mx-auto line-clamp-3">{kbDescText(activeKb.description)}</div>}
-            <div className="text-xs text-paper-ink3 mt-2">问我这个收藏夹里的任何事</div>
+            <div className="text-xs text-paper-ink3 mt-2">问我这个知识库里的任何事</div>
           </div>
         )}
 
@@ -1173,7 +1173,7 @@ export default function AiChatView() {
                     disabled={loading || !active?.kb_id}
                     className="hover:text-emerald-600 disabled:opacity-50 transition"
                   >
-                    收藏起来
+                    收进知识库
                   </button>
                 ) : (
                   <button
@@ -1276,7 +1276,7 @@ export default function AiChatView() {
             onChange={(e) => setInput(e.target.value)}
             placeholder={
               activeType === "wiki"
-                ? (activeKb ? `问问「${activeKb.title}」…` : "先在上面选一个收藏夹")
+                ? (activeKb ? `问问「${activeKb.title}」…` : "先在上面选一个知识库")
                 : "问问小麦，比如：上周我去哪了？"
             }
             className="flex-1 min-w-0 bg-transparent text-sm text-paper-ink placeholder:text-paper-ink3 outline-none py-1.5"
@@ -1290,7 +1290,7 @@ export default function AiChatView() {
                 ? "bg-blue-50 text-blue-600 border border-blue-200"
                 : "text-paper-ink3 hover:text-paper-ink2 border border-transparent"
             }`}
-            title={webSearchMode ? "联网搜索已开启（点一下关闭）" : (activeType === "wiki" ? "仅用收藏（点一下开启联网）" : "仅用日记（点一下开启联网）")}
+            title={webSearchMode ? "联网搜索已开启（点一下关闭）" : (activeType === "wiki" ? "仅用知识库（点一下开启联网）" : "仅用日记（点一下开启联网）")}
           >
             🌐 <span>联网</span>
           </button>

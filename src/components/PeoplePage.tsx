@@ -91,7 +91,7 @@ function KnowledgeHub({ view }: { view: "people" | "collections" }) {
       toast("建好了，粘贴内容进去试试 ✨", "ok");
       load();
     } catch (e: any) {
-      toast(String(e?.message || "").startsWith("409") ? "已经有同名收藏夹了" : "建库失败，稍后再试", "error");
+      toast(String(e?.message || "").startsWith("409") ? "已经有同名知识库了" : "建库失败，稍后再试", "error");
     } finally { setCreating(false); }
   }
 
@@ -106,7 +106,7 @@ function KnowledgeHub({ view }: { view: "people" | "collections" }) {
               <button type="button" onClick={async () => {
                 const ok = await confirmAsync({
                   title: `删除「${openKb.title}」？`,
-                  message: "这个收藏夹里的页面、资料和分类都会一起删除，不能恢复。你的日记不受影响。",
+                  message: "这个知识库里的页面、资料和分类都会一起删除，不能恢复。你的日记不受影响。",
                   confirmText: "删除", confirmTone: "danger",
                 });
                 if (!ok) return;
@@ -128,7 +128,7 @@ function KnowledgeHub({ view }: { view: "people" | "collections" }) {
 
   return (
     <div className="min-h-screen bg-paper-bg pb-40">
-      <MemoriesHeader current={view} subtitle={view === "people" ? "小麦从日记里记住的人、地方和事" : "你收藏的文章、资料，小麦帮你整理好"} />
+      <MemoriesHeader current={view} subtitle={view === "people" ? "小麦从日记里记住的人、地方和事" : "你建的知识库：菜谱、读书笔记、收进来的文章……小麦帮你整理好"} />
       <main className="max-w-2xl mx-auto px-4 pt-3 space-y-6">
         {view === "people" && (<>
         {/* 🌾 我的生活 */}
@@ -174,9 +174,9 @@ function KnowledgeHub({ view }: { view: "people" | "collections" }) {
         {/* 📚 我的知识库 */}
         <section>
           <div className="flex items-center justify-between mb-2 px-1">
-            <h2 className="text-sm font-semibold text-paper-ink">📥 收藏</h2>
+            <h2 className="text-sm font-semibold text-paper-ink">📚 我的知识库</h2>
             <div className="flex items-center gap-1.5">
-              <button type="button" onClick={() => setCollectFor(undefined)} className="btn-primary !h-7 !px-3 !text-xs">📥 收藏一段</button>
+              <button type="button" onClick={() => setCollectFor(undefined)} className="btn-primary !h-7 !px-3 !text-xs">📥 收进知识库</button>
               <button type="button" disabled={creating} onClick={createKb} className="btn-secondary !h-7 !px-3 !text-xs disabled:opacity-50">＋ 新建</button>
             </div>
           </div>
@@ -184,7 +184,7 @@ function KnowledgeHub({ view }: { view: "people" | "collections" }) {
             <div className="grid grid-cols-2 gap-3">{[0, 1, 2, 3].map((k) => <div key={k} className="skeleton h-24 rounded-2xl" />)}</div>
           ) : loadError ? (
             <div className="rounded-2xl border border-paper-line/70 bg-paper-card px-4 py-6 text-center">
-              <div className="text-sm text-paper-ink">收藏暂时没加载出来</div>
+              <div className="text-sm text-paper-ink">知识库暂时没加载出来</div>
               <div className="text-xs text-paper-ink2 mt-1">可能是网络不稳，或者服务正在更新</div>
               <button type="button" onClick={() => load()} className="mt-3 text-xs px-3 py-1 rounded-full border border-paper-line/70 text-paper-ink2 hover:text-paper-ink">重新加载</button>
             </div>
@@ -192,8 +192,8 @@ function KnowledgeHub({ view }: { view: "people" | "collections" }) {
             <button type="button" onClick={createKb}
               className="w-full rounded-2xl border-2 border-dashed border-paper-line px-4 py-6 text-center hover:bg-paper-surface transition">
               <div className="text-2xl mb-1">📚</div>
-              <div className="text-sm text-paper-ink">建一个收藏夹</div>
-              <div className="text-xs text-paper-ink2 mt-1">菜谱、读书笔记、旅行攻略、喜欢的文章……一句话就能建好，小麦会帮你整理</div>
+              <div className="text-sm text-paper-ink">建一个自己的知识库</div>
+              <div className="text-xs text-paper-ink2 mt-1">菜谱、读书笔记、旅行攻略、喜欢的文章……一句话就能建好</div>
             </button>
           ) : (
             <div className="grid grid-cols-2 gap-3">
@@ -213,7 +213,7 @@ function KnowledgeHub({ view }: { view: "people" | "collections" }) {
         </section>
 
         {/* 🎁 官方知识库：信息架构第 1 批起不再推荐（日记 App 不做学习库，避免定位跑偏）。
-            已经用过的官方库不受影响，照常出现在上面「收藏」里；这里只是不再展示“开始使用”。 */}
+            已经用过的官方库不受影响，照常出现在上面「我的知识库」里；这里只是不再展示“开始使用”。 */}
         {SHOW_OFFICIAL_PRESETS && presets.length > 0 && (
           <section>
             <div className="flex items-baseline justify-between mb-2 px-1">

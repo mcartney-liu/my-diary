@@ -65,7 +65,7 @@ export default function NewsDetailSheet({
           )}
           {/* 有正文的内容（好文 / 科普 / 心理 / 新闻）都可以收进知识库，以后问小麦能找到 */}
           {plainLen >= 40 && (
-            <button type="button" onClick={() => { setCollecting(true); trackNews(item.id, "collect"); }} className="btn-secondary flex-1 !h-10 !px-2">📥 收藏</button>
+            <button type="button" onClick={() => { setCollecting(true); trackNews(item.id, "collect"); }} className="btn-secondary flex-1 !h-10 !px-2">📥 收进知识库</button>
           )}
           <button type="button" className="btn-primary flex-1 !h-10"
             onClick={() => onWrite(item, { points: data?.points || [], question: data?.question || "" })}>

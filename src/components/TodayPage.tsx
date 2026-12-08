@@ -854,7 +854,7 @@ export default function TodayPage({ diaries }: Props) {
 const TODAY_TOUR: TourStep[] = [
   { selector: "#tour-today-write", title: "✍️ 写日记", description: "点这里写今天的日记。写完回来，小麦会回你一句话～" },
   { selector: "#tour-dock-voice", title: "🎤 语音快记", description: "不想打字？对着麦克风说几句，小麦帮你整理成日记。" },
-  { selector: "#tour-dock-memories", title: "🕰️ 回忆", description: "写过的日记都在这里：时间线、月历，还有小麦记得的「人和事」和你的收藏。" },
+  { selector: "#tour-dock-memories", title: "🕰️ 回忆", description: "写过的日记都在这里：时间线、月历，还有小麦记得的「人和事」和你的知识库。" },
   { selector: "#tour-dock-xiaomai", title: "🌾 小麦", description: "想不起哪天发生了什么？问小麦，它读过你所有的日记。" },
   { selector: "#tour-dock-profile", title: "👤 我的", description: "头像、主题、提醒和数据都在这里。新手指引也能在这里重看。" },
 ];

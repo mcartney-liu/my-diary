@@ -5,14 +5,14 @@ import { Plus } from "lucide-react";
 // 「回忆」三个视图共用的头部：标题 + 写日记按钮 + 视图切换（信息架构第 2 批）
 //   按时间：时间线 / 月历合在一起，里面再切「列表 / 月历」（这一周放在最上面）
 //   人和事：小麦从日记里记住的人物、地点、事件、关系图
-//   收藏：自己建的收藏夹（原「我的知识库」）
+//   知识库：自己建的知识库
 // 书柜搬到「我的 → 工具」
 export type MemoriesView = "timeline" | "calendar" | "people" | "collections";
 
 const VIEWS: { key: "time" | "people" | "collections"; label: string; path: string; match: MemoriesView[] }[] = [
   { key: "time", label: "按时间", path: "/diaries", match: ["timeline", "calendar"] },
   { key: "people", label: "人和事", path: "/people", match: ["people"] },
-  { key: "collections", label: "收藏", path: "/collections", match: ["collections"] },
+  { key: "collections", label: "知识库", path: "/collections", match: ["collections"] },
 ];
 
 export function MemoriesHeader({ current, subtitle, children }: { current: MemoriesView; subtitle?: string; children?: ReactNode }) {

@@ -39,13 +39,13 @@ export default function CollectSheet({ open, onClose, defaultKbId, onDone, initi
 
   async function createAndCollect() {
     const name = newName.trim();
-    if (!name) { toast("给新收藏夹起个名字"); return; }
+    if (!name) { toast("给新知识库起个名字"); return; }
     setBusy(true);
     try {
       const r = await kbQuickCreate(name, text.trim().slice(0, 120));
       await submit(r.kb.id);
     } catch (e: any) {
-      toast(String(e?.message || "").startsWith("409") ? "已经有同名收藏夹了" : "建库失败，稍后再试", "error");
+      toast(String(e?.message || "").startsWith("409") ? "已经有同名知识库了" : "建库失败，稍后再试", "error");
       setBusy(false);
     }
   }
@@ -55,7 +55,7 @@ export default function CollectSheet({ open, onClose, defaultKbId, onDone, initi
       <div className="absolute inset-0 bg-black/30 backdrop-blur-sm" />
       <div className="relative w-full sm:max-w-lg bg-paper-card rounded-t-3xl sm:rounded-3xl shadow-2xl p-5 footer-safe" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between mb-3">
-          <h3 className="font-semibold text-paper-ink">📥 收藏</h3>
+          <h3 className="font-semibold text-paper-ink">📥 收进知识库</h3>
           <button type="button" onClick={onClose} className="w-8 h-8 rounded-full hover:bg-paper-surface text-paper-ink2">✕</button>
         </div>
         {!choose ? (
@@ -65,7 +65,7 @@ export default function CollectSheet({ open, onClose, defaultKbId, onDone, initi
               value={text}
               onChange={(e) => setText(e.target.value)}
               rows={6}
-              placeholder="粘贴一段文章、菜谱、读书摘抄、链接说明……小麦会帮你放进合适的收藏夹并整理好"
+              placeholder="粘贴一段文章、菜谱、读书摘抄、链接说明……小麦会帮你放进合适的知识库并整理好"
               className="w-full resize-none rounded-2xl bg-paper-surface border border-paper-line/70 px-3.5 py-3 text-sm text-paper-ink outline-none focus:border-paper-accent"
             />
             <button type="button" disabled={busy} onClick={() => submit()}
@@ -75,9 +75,9 @@ export default function CollectSheet({ open, onClose, defaultKbId, onDone, initi
           </>
         ) : (
           <div className="space-y-3">
-            <p className="text-sm text-paper-ink2">这段内容和现有的收藏夹都不太搭，放哪儿？</p>
+            <p className="text-sm text-paper-ink2">这段内容和现有的知识库都不太搭，放哪儿？</p>
             <div className="flex items-center gap-2">
-              <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="新收藏夹名字"
+              <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="新知识库名字"
                 className="flex-1 h-10 rounded-xl bg-paper-surface border border-paper-line/70 px-3 text-sm outline-none focus:border-paper-accent" />
               <button type="button" disabled={busy} onClick={createAndCollect}
                 className="shrink-0 h-10 px-4 rounded-xl bg-paper-accent text-white text-sm disabled:opacity-60">新建并收进</button>

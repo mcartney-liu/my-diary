@@ -566,7 +566,7 @@ export default function ProfilePage() {
               { icon: "🫧", label: "时光胶囊", path: "/capsule" },
               { icon: "🏷️", label: "标签", path: "/tags" },
               { icon: "📚", label: "书柜", path: "/shelf" },
-              { icon: "📥", label: "收藏", path: "/collections" },
+              { icon: "📚", label: "知识库", path: "/collections" },
               { icon: "🗑️", label: "回收站", path: "/trash" },
             ].map((q) => (
               <button key={q.path} type="button" onClick={() => nav(q.path)}

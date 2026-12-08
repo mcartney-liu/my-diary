@@ -50,7 +50,7 @@ export default function XiaomaiActivityCard() {
       case "pending":
         return <Row key={i} icon="⏳" onClick={() => nav("/collections")}>还有 {it.count} 份资料在整理，整理好就能问小麦了</Row>;
       case "collected":
-        return <Row key={i} icon="📥" onClick={() => nav("/collections")}>这几天帮你收藏了 {it.count} 条{it.kbs!.length > 1 ? `（${it.kbs!.map((k) => `${k.title} ${k.count}`).join(" · ")}）` : ""}</Row>;
+        return <Row key={i} icon="📥" onClick={() => nav("/collections")}>这几天帮你收进知识库 {it.count} 条{it.kbs!.length > 1 ? `（${it.kbs!.map((k) => `${k.title} ${k.count}`).join(" · ")}）` : ""}</Row>;
       case "grew":
         return <Row key={i} icon="🌱" onClick={() => nav("/collections")}>{it.kbs!.map((k) => `「${k.title}」新增 ${k.count} 页`).join("，")}</Row>;
       case "recalled":
