@@ -23,7 +23,7 @@ export function MemoriesHeader({ current, subtitle, children }: { current: Memor
   const [writeOpen, setWriteOpen] = useState(false);
   const isTime = current === "timeline" || current === "calendar";
   return (
-    <header className="sticky top-0 z-30 bg-paper-bg/90 backdrop-blur-md header-safe">
+    <header className={`${isPc && current === "timeline" ? "relative" : "sticky top-0"} z-30 bg-paper-bg/90 backdrop-blur-md header-safe`}>
       <WriteSheet open={writeOpen} onClose={() => setWriteOpen(false)} />
       <div className={`mx-auto pt-4 pb-3 ${isPc && current === "timeline" ? "max-w-6xl px-6" : "max-w-2xl px-4"}`}>
         <div className="flex items-center justify-between gap-3">

@@ -998,3 +998,8 @@ html[data-layout="pc"] main.max-w-3xl { max-width: 56rem; padding-left: 1.5rem; 
 /* 电脑版：弹窗一律居中，不从底部滑上来 */
 html[data-layout="pc"] .modal-sheet-wrap { align-items: center !important; padding: 1rem !important; }
 html[data-layout="pc"] .modal-sheet { border-radius: 1rem !important; animation: modal-pop .2s ease-out both !important; }
+
+/* 电脑版：左边导航让出来的那条也用主题底色（原来露出 body 的米色，和墨林绿等主题不一致）；
+   兜底防横向溢出（宽内容自己滚，不把整页撑出屏幕） */
+html[data-layout="pc"] body:has(nav[aria-label="主导航"]) { background: var(--paper-bg); }
+html[data-layout="pc"] #root { overflow-x: clip; }

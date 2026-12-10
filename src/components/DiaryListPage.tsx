@@ -370,7 +370,7 @@ export default function DiaryListPage({ diaries }: Props) {
         )}
       </div>
       {isPc && (
-        <div className="sticky top-4 min-w-0">
+        <div className="sticky top-4 min-w-0 self-start">
           <DiaryPreview diary={filtered.find((x) => x.id === (selectedId ?? filtered[0]?.id)) ?? null} />
         </div>
       )}

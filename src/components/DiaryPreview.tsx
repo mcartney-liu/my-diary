@@ -34,11 +34,11 @@ export default function DiaryPreview({ diary }: { diary?: Diary | null }) {
         {diary.title && <h2 className="mt-2 text-xl font-bold text-paper-ink">{diary.title}</h2>}
       </header>
 
-      <div className="px-6 py-5 space-y-3 max-h-[calc(100vh-14rem)] overflow-y-auto">
+      <div className="px-6 py-5 space-y-3 max-h-[calc(100vh-6rem)] overflow-y-auto break-words">
         {blocks.map((b) => {
           switch (b.kind) {
             case "text":
-              return b.content.trim() ? <p key={b.id} className="font-story text-[16px] leading-8 text-paper-ink whitespace-pre-wrap">{b.content}</p> : null;
+              return b.content.trim() ? <p key={b.id} className="font-story text-[16px] leading-8 text-paper-ink whitespace-pre-wrap break-words">{b.content}</p> : null;
             case "heading":
               return <h3 key={b.id} className="font-semibold text-paper-ink">{b.content}</h3>;
             case "image":
