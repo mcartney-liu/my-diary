@@ -4,7 +4,7 @@ import type { Diary } from "../types";
 import { TEMPLATES } from "../templates";
 import BookReader, { BOOK_THEMES } from "./BookReader";
 import BottomDock from "./BottomDock";
-import { MemoriesHeader } from "./MemoriesSwitch";
+import PageHeader from "./PageHeader";
 import { parseDate } from "../data";
 
 interface Props {
@@ -320,7 +320,7 @@ export default function BookShelfPage({ diaries }: Props) {
   // ====== 书柜主页 ======
   return (
     <div className="min-h-screen bg-paper-bg pb-40">
-      <MemoriesHeader current="shelf" subtitle={`按模板装订成册 · 共 ${diaries.filter((d) => !d.deletedAt).length} 篇`} />
+      <PageHeader dock={false} title="📚 书柜" subtitle={`按模板装订成册 · 共 ${diaries.filter((d) => !d.deletedAt).length} 篇`} />
 
       <main className="px-4 pt-4 max-w-2xl mx-auto">
         {groups.length === 0 ? (

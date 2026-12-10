@@ -16,6 +16,23 @@ function json(obj, status = 200) {
   return new Response(JSON.stringify(obj), { status, headers: { "Content-Type": "application/json", ...cors } });
 }
 
+// ====== 小麦做过的事（「小麦这几天帮你做了什么」用）======
+// 只记那些现有表里查不出来的：语音变日记、连起了过去、自动合并 / 修复；首次用到自动建表
+let ACTIVITY_READY = false;
+export async function logActivity(env, uid, kind, data = {}) {
+  if (!uid || !kind) return;
+  try {
+    if (!ACTIVITY_READY) {
+      await env.DB.prepare(`CREATE TABLE IF NOT EXISTS xiaomai_activity (
+        id TEXT PRIMARY KEY, user_id TEXT NOT NULL, kind TEXT NOT NULL, data TEXT, created_at INTEGER NOT NULL)`).run();
+      await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_xm_act_user ON xiaomai_activity(user_id, created_at)').run();
+      ACTIVITY_READY = true;
+    }
+    await env.DB.prepare('INSERT INTO xiaomai_activity (id, user_id, kind, data, created_at) VALUES (?,?,?,?,?)')
+      .bind(uuid(), uid, kind, JSON.stringify(data).slice(0, 1000), Date.now()).run();
+  } catch (e) { console.warn('[activity] 记录失败:', e.message); }
+}
+
 // ====== DB 日志（tail 连不上时的替代日志通路） ======
 export async function dblog(env, tag, msg, data = null) {
   try {
@@ -74,7 +91,7 @@ export async function refreshPageVector(env, pageId) {
 
 // ====== AI 调用（优先 DeepSeek，fallback Workers AI，temperature 低保证 JSON 稳定） ======
 const WIKI_LLM_MODEL = 'deepseek-v4-flash';
-const WIKI_WORKERS_MODEL = '@cf/qwen/qwen3.8-27b';
+const WIKI_WORKERS_MODEL = '@cf/zai-org/glm-4.7-flash';
 const DEEPSEEK_ENDPOINT = 'https://api.deepseek.com/v1/chat/completions';
 async function wikiCallLLM(env, messages, maxTokens = 4096) {
   const endpoint = DEEPSEEK_ENDPOINT;
@@ -143,10 +160,17 @@ async function wikiCallLLM(env, messages, maxTokens = 4096) {
     await dblog(env, 'ingest', 'LLM_NO_SECRETS', { hasEndpoint: !!endpoint, hasKey: !!apiKey });
   }
   // fallback: Workers AI
-  console.log('[wiki] fallback Workers AI llama-3.1-8b');
+  console.log('[wiki] fallback Workers AI', WIKI_WORKERS_MODEL);
   await dblog(env, 'ingest', 'LLM_FALLBACK_WORKERS', { model: WIKI_WORKERS_MODEL });
-  const r = await env.AI.run(WIKI_WORKERS_MODEL, { messages, max_tokens: maxTokens, temperature: 0.1 });
-  return r.response || '';
+  try {
+    const r = await env.AI.run(WIKI_WORKERS_MODEL, { messages, max_tokens: maxTokens, temperature: 0.1 });
+    // qwen3 可能返回 OpenAI 格式（choices）或带 <think> 思考内容：统一取正文
+    const t = typeof r === 'string' ? r : (r?.response ?? r?.choices?.[0]?.message?.content ?? '');
+    return String(typeof t === 'string' ? t : JSON.stringify(t)).replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+  } catch (e) {
+    await dblog(env, 'ingest', 'LLM_WORKERS_FAIL', { model: WIKI_WORKERS_MODEL, msg: String(e?.message || e).slice(0, 200) });
+    return '';
+  }
 }
 
 // ====== KB ======
@@ -871,6 +895,7 @@ export async function handleLifeMerge(request, env, JWT_SECRET, params) {
   }
   await env.DB.prepare("DELETE FROM wiki_pages WHERE id=?").bind(from.id).run();
   await refreshPageVector(env, into.id);
+  await logActivity(env, user.uid, 'merge', { from: from.title, into: into.title, into_id: into.id });
   return json({ ok: true, into_id: into.id, title: into.title });
 }
 
@@ -967,14 +992,15 @@ export async function handleKbOverview(request, env, JWT_SECRET) {
     `SELECT k.id, k.slug, k.title, k.description, k.is_official, k.updated_at,
             (SELECT COUNT(*) FROM wiki_pages p WHERE p.kb_id = k.id AND (p.is_system=0 OR p.is_system IS NULL)) AS pages,
             (SELECT MAX(p.updated_at) FROM wiki_pages p WHERE p.kb_id = k.id) AS last_page_at,
-            (SELECT COUNT(*) FROM wiki_sources s WHERE s.kb_id = k.id AND s.ingested = 0) AS pending
+            (SELECT COUNT(*) FROM wiki_sources s WHERE s.kb_id = k.id AND s.ingested = 0) AS pending,
+            (SELECT COUNT(*) FROM wiki_pages p WHERE p.kb_id = k.id AND (p.is_system=0 OR p.is_system IS NULL) AND p.created_at >= ?) AS week_new
        FROM wiki_knowledge_bases k WHERE k.user_id = ? ORDER BY k.updated_at DESC`
-  ).bind(user.uid).all();
+  ).bind(Date.now() - 7 * 86400000, user.uid).all();
   let life = null;
   const kbs = [];
   const presets = [];
   for (const r of rows.results || []) {
-    const item = { id: r.id, title: r.title, description: r.description || '', pages: r.pages || 0, pending: r.pending || 0, last_at: r.last_page_at || r.updated_at || null };
+    const item = { id: r.id, title: r.title, description: r.description || '', pages: r.pages || 0, pending: r.pending || 0, week_new: r.week_new || 0, last_at: r.last_page_at || r.updated_at || null };
     if (r.id === lifeId) life = item;
     // 还没放过内容的官方知识库：单独列为「官方知识库」，不和用户自己的库混在一起
     else if (r.is_official && !item.pages && !item.pending) presets.push(item);
@@ -1077,7 +1103,7 @@ export async function handleKbCollect(request, env, JWT_SECRET, _params, ctx) {
   // 立刻后台整理这一份（失败也没关系，定时任务会补）
   ctx?.waitUntil?.(ingestKbCore(env, user, { id: target.id, title: target.title }, { kb_id: target.id }, [sid], { maxSources: 1, auto: true })
     .catch(e => console.error('[kb collect] 整理失败:', e.message)));
-  return json({ ok: true, kb: { id: target.id, title: target.title } });
+  return json({ ok: true, kb: { id: target.id, title: target.title }, source_id: sid });
 }
 
 // POST /api/life/repair-links — 修复历史数据：按「标题是否出现在日记原文里」重算每个页面的来源
@@ -1108,6 +1134,7 @@ export async function handleLifeRepairLinks(request, env, JWT_SECRET) {
       fixed++;
     }
   }
+  if (fixed || removed) await logActivity(env, user.uid, 'repair', { fixed, removed });
   return json({ ok: true, fixed, removed, pages: pages.length });
 }
 
@@ -2576,4 +2603,127 @@ export async function handleWikiOptimizeDescription(request, env, JWT_SECRET, pa
   await dblog(env, 'optimize_desc', 'DONE', { len: optimized.length });
 
   return json({ description: optimized });
+}
+
+
+// ===================================================================
+// 🧠 知识库整体方案（2026-12-10）
+//   GET  /api/kb/growth         今天页「这周小麦帮你记住了」+ 自动建库建议 + 好久没写到的人
+//   GET  /api/kb/mention-index  写日记时本地匹配用：人和事 + 知识库条目的标题（不调 AI）
+//   POST /api/kb/suggest-create 按建议一键建库，并把相关日记放进去（整点定时任务会整理）
+// ===================================================================
+const TOPIC_BY_TEMPLATE = { sports: '运动', reading: '读书', travel: '旅行', health: '健康', gratitude: '感恩' };
+const SUGGEST_MIN_DIARIES = 5;
+
+async function topicCandidates(env, uid, opts = {}) {
+  // 最近 60 天的日记：按标签、模板数话题（纯 SQL + 计数，不调 AI）
+  const since = new Date(Date.now() - 60 * 86400000).toISOString().slice(0, 10);
+  const rows = (await env.DB.prepare(
+    "SELECT id, tags, template_id FROM diaries WHERE user_id=? AND date >= ? AND (deleted_at IS NULL OR deleted_at = '') ORDER BY date DESC LIMIT 300"
+  ).bind(uid, since).all()).results || [];
+  const byTopic = {};
+  const add = (t, id) => { t = String(t || '').trim().replace(/^#/, ''); if (t.length < 2 || t.length > 8) return; (byTopic[t] ||= new Set()).add(id); };
+  for (const r of rows) {
+    let tags = [];
+    try { tags = JSON.parse(r.tags || '[]'); } catch {}
+    if (Array.isArray(tags)) tags.forEach((t) => add(t, r.id));
+    if (TOPIC_BY_TEMPLATE[r.template_id]) add(TOPIC_BY_TEMPLATE[r.template_id], r.id);
+  }
+  const kbs = ((await env.DB.prepare("SELECT title FROM wiki_knowledge_bases WHERE user_id=?").bind(uid).all()).results || []).map((k) => String(k.title || ''));
+  const has = (t) => kbs.some((k) => k.includes(t));
+  return Object.entries(byTopic)
+    .map(([topic, ids]) => ({ topic, diary_ids: [...ids] }))
+    .filter((x) => x.diary_ids.length >= (opts.min ?? SUGGEST_MIN_DIARIES) && !has(x.topic))
+    .sort((a, b) => b.diary_ids.length - a.diary_ids.length);
+}
+
+export async function handleKbGrowth(request, env, JWT_SECRET) {
+  const user = await auth(request, env, JWT_SECRET);
+  if (!user) return json({ error: "unauthorized" }, 401);
+  const uid = user.uid;
+  const since = Date.now() - 7 * 86400000;
+  const { kbId, catById } = await lifeCtx(env, uid);
+
+  // 人和事：本周新认识的
+  const lifeNew = (await env.DB.prepare(
+    "SELECT id, title, category_id, source_ids FROM wiki_pages WHERE kb_id=? AND user_id=? AND (is_system=0 OR is_system IS NULL) AND created_at >= ? ORDER BY created_at DESC LIMIT 50"
+  ).bind(kbId, uid, since).all()).results || [];
+  const people = lifeNew.filter((p) => catById[p.category_id]?.kind === 'person');
+  const places = lifeNew.filter((p) => catById[p.category_id]?.kind === 'place');
+
+  // 自己的知识库：本周新增条目
+  const kbNew = (await env.DB.prepare(
+    `SELECT p.kb_id, k.title AS kb_title, COUNT(*) AS n, GROUP_CONCAT(p.title, '、') AS titles
+       FROM wiki_pages p JOIN wiki_knowledge_bases k ON k.id = p.kb_id
+      WHERE p.user_id=? AND p.kb_id != ? AND (p.is_system=0 OR p.is_system IS NULL) AND p.created_at >= ?
+      GROUP BY p.kb_id ORDER BY n DESC LIMIT 5`
+  ).bind(uid, kbId, since).all()).results || [];
+
+  // 好久没写到的人：提到过 ≥3 次、超过 21 天没更新
+  const faded = ((await env.DB.prepare(
+    "SELECT id, title, category_id, source_ids, updated_at FROM wiki_pages WHERE kb_id=? AND user_id=? AND (is_system=0 OR is_system IS NULL) AND updated_at < ? ORDER BY updated_at DESC LIMIT 80"
+  ).bind(kbId, uid, Date.now() - 21 * 86400000).all()).results || [])
+    .filter((p) => catById[p.category_id]?.kind === 'person' && countSources(p.source_ids) >= 3)
+    .slice(0, 1)
+    .map((p) => ({ id: p.id, title: p.title, days: Math.floor((Date.now() - p.updated_at) / 86400000) }));
+
+  // 建库建议：够 5 篇 → suggest；还差一点（2~4 篇）→ progress，前端显示「已经写了 3/5 篇」
+  let suggest = null, progress = null;
+  try {
+    const c = await topicCandidates(env, uid, { min: 2 });
+    const ready = c.find((x) => x.diary_ids.length >= SUGGEST_MIN_DIARIES);
+    if (ready) suggest = { topic: ready.topic, diaries: ready.diary_ids.length };
+    else if (c.length) progress = { topic: c[0].topic, diaries: c[0].diary_ids.length, need: SUGGEST_MIN_DIARIES };
+  } catch (e) { console.warn('[kb growth] suggest fail:', e?.message); }
+  // 总量（用来判断是不是新用户：一个人和事都没有 → 前端显示引导）
+  const totalLife = (await env.DB.prepare("SELECT COUNT(*) AS n FROM wiki_pages WHERE kb_id=? AND user_id=? AND (is_system=0 OR is_system IS NULL)").bind(kbId, uid).first())?.n || 0;
+  const totalKb = (await env.DB.prepare("SELECT COUNT(*) AS n FROM wiki_pages WHERE user_id=? AND kb_id != ? AND (is_system=0 OR is_system IS NULL)").bind(uid, kbId).first())?.n || 0;
+
+  const kbItems = kbNew.reduce((n, r) => n + (r.n || 0), 0);
+  return json({
+    people: people.length, places: places.length, kb_items: kbItems,
+    new_people: people.slice(0, 3).map((p) => ({ id: p.id, title: p.title, mentions: countSources(p.source_ids) })),
+    new_places: places.slice(0, 2).map((p) => ({ id: p.id, title: p.title })),
+    kbs: kbNew.map((r) => ({ id: r.kb_id, title: r.kb_title, count: r.n, titles: String(r.titles || '').split('、').slice(0, 3) })),
+    faded, suggest, progress, total_life: totalLife, total_kb: totalKb,
+  });
+}
+
+export async function handleKbMentionIndex(request, env, JWT_SECRET) {
+  const user = await auth(request, env, JWT_SECRET);
+  if (!user) return json({ error: "unauthorized" }, 401);
+  const { kbId, catById } = await lifeCtx(env, user.uid);
+  const rows = (await env.DB.prepare(
+    `SELECT p.id, p.kb_id, p.title, p.summary, p.category_id, p.source_ids, p.updated_at, k.title AS kb_title
+       FROM wiki_pages p JOIN wiki_knowledge_bases k ON k.id = p.kb_id
+      WHERE p.user_id=? AND (p.is_system=0 OR p.is_system IS NULL) ORDER BY p.updated_at DESC LIMIT 1000`
+  ).bind(user.uid).all()).results || [];
+  const items = rows
+    .map((p) => ({ title: String(p.title || '').replace(/^\p{Extended_Pictographic}\s*/u, '').trim(), p }))
+    .filter(({ title }) => title.length >= 2 && title.length <= 12)
+    .map(({ title, p }) => ({
+      id: p.id, kb_id: p.kb_id, kb_title: p.kb_title, title,
+      life: p.kb_id === kbId, kind: p.kb_id === kbId ? (catById[p.category_id]?.kind || 'other') : 'kb',
+      mentions: countSources(p.source_ids), updated_at: p.updated_at,
+      summary: String(p.summary || '').slice(0, 80),
+    }));
+  return json({ items });
+}
+
+export async function handleKbSuggestCreate(request, env, JWT_SECRET) {
+  const user = await auth(request, env, JWT_SECRET);
+  if (!user) return json({ error: "unauthorized" }, 401);
+  const { topic } = await readBody(request);
+  const cand = (await topicCandidates(env, user.uid)).find((c) => c.topic === String(topic || '').trim());
+  if (!cand) return json({ error: "这个话题暂时不够建库，或者已经建过了" }, 409);
+  // 复用一句话建库：分类由小麦设计
+  const fake = new Request('https://x/api/kb/quick-create', { method: 'POST', headers: { 'Authorization': request.headers.get('Authorization') || '', 'Cookie': request.headers.get('Cookie') || '', 'Content-Type': 'application/json' }, body: JSON.stringify({ name: cand.topic, purpose: `从我的日记里整理关于「${cand.topic}」的经历、心得和数据` }) });
+  const r = await handleKbQuickCreate(fake, env, JWT_SECRET);
+  const data = await r.json();
+  if (!data?.ok) return json(data, r.status);
+  let added = 0;
+  for (const id of cand.diary_ids.slice(0, 40)) {
+    try { if (await upsertDiarySource(env, data.kb.id, id, user.uid)) added++; } catch {}
+  }
+  return json({ ok: true, kb: data.kb, added });
 }

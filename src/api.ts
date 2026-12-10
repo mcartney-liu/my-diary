@@ -338,18 +338,18 @@ export function listSummaries() {
 }
 
 // AI 日记问答
-export function askDiary(question: string, history?: { role: "user" | "assistant"; content: string }[], web_search = false) {
-  return request<{ answer: string; sources: { diary_id: string; date?: string; score: number; content?: string }[] }>('/api/ai/ask', {
+export function askDiary(question: string, history?: { role: "user" | "assistant"; content: string }[], web_search = false, scope?: "all") {
+  return request<{ answer: string; sources: AskStreamSource[] }>('/api/ai/ask', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ question, history, web_search }),
+    body: JSON.stringify({ question, history, web_search, scope }),
   });
 }
 
 // 小麦日记问答 · 流式版（SSE）
 // 边生成边回调 onDelta；检索到的引用通过 onSources 先到。
 // 返回值 received=true 表示已经收到过内容（调用方据此决定失败时是否还能退回非流式接口）。
-export type AskStreamSource = { diary_id: string; date?: string; score: number; content?: string };
+export type AskStreamSource = { diary_id?: string; date?: string; score: number; content?: string; kind?: "wiki"; kb_id?: string; kb_title?: string; page_id?: string; title?: string; summary?: string };
 export class AskStreamError extends Error {
   received: boolean;
   constructor(message: string, received: boolean) { super(message); this.received = received; }
@@ -360,6 +360,7 @@ export async function askDiaryStream(
   web_search: boolean,
   on: { delta: (text: string) => void; sources?: (s: AskStreamSource[]) => void },
   signal?: AbortSignal,
+  scope?: "all",
 ): Promise<void> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   const token = getToken();
@@ -369,7 +370,7 @@ export async function askDiaryStream(
   try {
     res = await fetch(API_BASE + "/api/ai/ask", {
       method: "POST", headers, signal,
-      body: JSON.stringify({ question, history, web_search, stream: true }),
+      body: JSON.stringify({ question, history, web_search, stream: true, scope }),
     });
   } catch (e: any) {
     throw new AskStreamError(e?.message || "network error", false);
@@ -431,8 +432,37 @@ export function diaryReply(diaryId: string) {
 export function dailyNote(payload: { date: string; weather?: { temp: number; description: string } | null; events?: string[] }) {
   return request<{ note: string }>("/api/ai/daily-note", { method: "POST", body: JSON.stringify(payload) });
 }
-export function listNews() {
-  return request<{ enabled: boolean; items: { title: string; link: string }[] }>("/api/news");
+// 今日看点：items 是小麦挑过的候选池（最多 8 条，tag 分类 / full 原标题 / say 小麦的一句话 / light 是否轻松）
+// 前端按个人兴趣、今天心情、不感兴趣的分类再选 3 条；date 是新闻对应的日期
+export type NewsItem = { id?: string; title: string; link: string; tag?: string; full?: string; say?: string; light?: boolean; summary?: string; source?: string; image?: string; isNew?: boolean;
+  /** 时间（毫秒）：来源发布时间，没有就用第一次抓到的时间；day：归到哪一天 */ ts?: number; day?: string };
+export type NewsChannel = "news" | "article" | "science" | "nature" | "culture" | "psy" | "quote";
+export type NewsData = { enabled: boolean; items: NewsItem[]; tip?: string; picked?: boolean; error?: string; date?: string; updated?: string; channel?: NewsChannel; channels?: NewsChannel[]; wallpaper?: string;
+  /** 内容池：当前看的是哪天、最近 7 天有哪些、今天一共多少条 */
+  day?: string; days?: string[]; total?: number; counts?: Record<string, number>; newToday?: number; fetched_at?: number };
+// channel：频道；fresh=true 跳过 30 分钟缓存；day：看往期（最近 7 天）
+export function listNews(fresh = false, channel: NewsChannel = "news", day?: string) {
+  const q = new URLSearchParams({ channel });
+  if (fresh) q.set("fresh", "1");
+  if (day) q.set("day", day);
+  return request<NewsData>("/api/news?" + q.toString());
+}
+// 今日看点统计：点开 / 收进知识库 / 写看法（只计次数）
+export function trackNews(id: string | undefined, action: "open" | "collect" | "write") {
+  if (!id) return;
+  request("/api/news/track", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, action }) }).catch(() => {});
+}
+// On This Day：往年那几天的新闻快照
+// 今日看点详情：小麦根据摘要提炼的要点 + 和你有什么关系 + 写作小问题
+export function newsDetail(n: { title: string; summary?: string; link?: string; source?: string }) {
+  return request<{ points: string[]; relate: string; question: string }>("/api/news/detail", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ title: n.title, summary: n.summary || "", link: n.link || "", source: n.source || "" }),
+  });
+}
+export function newsDays(dates: string[]) {
+  return request<{ days: Record<string, { items: { title: string; tag?: string; link?: string }[]; tip?: string }> }>(
+    "/api/news/days?dates=" + encodeURIComponent(dates.join(",")));
 }
 
 // ====== 👤 人物页（「我的生活」知识库）======
@@ -481,7 +511,41 @@ export function lifeRepairLinks() {
 export function lifeRecent(days = 3) {
   return request<{ created: LifeLink[]; updated: LifeLink[] }>("/api/life/recent?days=" + days);
 }
-export interface KbCard { id: string; title: string; description: string; pages: number; pending: number; last_at: number | null }
+// 🌾 小麦这几天帮你做了什么（今天页卡片）
+export type XiaomaiActivityItem = {
+  kind: "milestone" | "met" | "linked" | "organized" | "pending" | "collected" | "grew" | "remembered" | "recalled" | "wrote" | "picked" | "voice" | "connected" | "tidied";
+  priority: number; at: number;
+  text?: string; count?: number; diaries?: number; scanned?: number; fixed?: number;
+  links?: { id: string; title: string; kind: string }[];
+  pairs?: { a: string; b: string; relation: string }[];
+  kbs?: { id: string; title: string; count: number }[];
+  memories?: { id: number; type: string; content: string }[];
+  diary?: { id: string; title: string };
+  ref?: { diary_id: string; date: string };
+  merges?: { from: string; into: string; into_id: string }[];
+};
+export function xiaomaiActivity(days = 7) {
+  return request<{ days: number; items: XiaomaiActivityItem[] }>("/api/xiaomai/activity?days=" + days);
+}
+export interface KbCard { id: string; title: string; description: string; pages: number; pending: number; week_new?: number; last_at: number | null }
+// 🧠 今天页「这周小麦帮你记住了」
+export interface KbGrowth {
+  people: number; places: number; kb_items: number;
+  new_people: { id: string; title: string; mentions: number }[];
+  new_places: { id: string; title: string }[];
+  kbs: { id: string; title: string; count: number; titles: string[] }[];
+  faded: { id: string; title: string; days: number }[];
+  suggest: { topic: string; diaries: number } | null;
+  progress?: { topic: string; diaries: number; need: number } | null;
+  total_life?: number; total_kb?: number;
+}
+export function kbGrowth() { return request<KbGrowth>("/api/kb/growth"); }
+// ✍️ 写日记时本地匹配用（人和事 + 知识库条目标题）
+export interface MentionItem { id: string; kb_id: string; kb_title: string; title: string; life: boolean; kind: string; mentions: number; updated_at: number; summary: string }
+export function kbMentionIndex() { return request<{ items: MentionItem[] }>("/api/kb/mention-index"); }
+export function kbSuggestCreate(topic: string) {
+  return request<{ ok: boolean; kb: { id: string; title: string }; added: number }>("/api/kb/suggest-create", { method: "POST", body: JSON.stringify({ topic }) });
+}
 export function kbOverview() {
   return request<{ life: KbCard | null; kbs: KbCard[]; presets?: KbCard[] }>("/api/kb/overview");
 }

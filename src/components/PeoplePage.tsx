@@ -8,11 +8,12 @@ import { toast, confirmAsync, promptAsync } from "../uiFeedback";
 import { moodById } from "../data";
 import {
   lifeOverview, lifePage, lifeRename, lifeMerge, lifeDelete, kbOverview, kbQuickCreate, wikiDeleteKb, lifeRepairLinks, kbCleanDescriptions, kbDescText,
-  type LifeItem, type LifeKind, type LifePageDetail, type KbCard,
+  lifeRecent, type LifeItem, type LifeKind, type LifePageDetail, type KbCard, type LifeLink,
 } from "../api";
 import CollectSheet from "./CollectSheet";
 import EmptyState from "./EmptyState";
 import KnowledgeBase from "./KnowledgeBase";
+import KbGrowthCard from "./KbGrowthCard";
 
 // 🧭 知识 —— 上：小麦从日记里自动整理的「我的生活」；下：用户自己的知识库
 // 用户只需要懂三件事：小麦认识了谁、去过哪、发生过什么；认错了可以改名、合并、删掉
@@ -26,10 +27,11 @@ const KIND_META: Record<LifeKind, { label: string; icon: string; empty: string }
 const TABS: LifeKind[] = ["person", "place", "event"];
 
 // ============ 列表页 /people ============
-export default function PeoplePage() {
+// /people → 人和事；/collections → 收藏（信息架构第 2 批：拆成「回忆」里的两个视图）
+export default function PeoplePage({ view = "people" }: { view?: "people" | "collections" }) {
   const { id } = useParams();
   if (id) return <PeopleDetail id={id} />;
-  return <KnowledgeHub />;
+  return <KnowledgeHub view={view} />;
 }
 
 function ago(ts: number | null): string {
@@ -44,11 +46,17 @@ function ago(ts: number | null): string {
 // ============ 「知识」主页 /people ============
 // 上：🌾 我的生活（小麦从日记里自动整理的人物 / 地点 / 事件）
 // 下：📚 我的知识库（菜谱、读书、旅行……自己建的库），一句话就能新建，粘贴就能收录
-function KnowledgeHub() {
+// 官方预设库（红楼梦研究等）不再推荐：日记 App 不做学习库；改回 true 就能重新显示
+const SHOW_OFFICIAL_PRESETS = false;
+
+function KnowledgeHub({ view }: { view: "people" | "collections" }) {
+  const nav = useNavigate();
   const [cards, setCards] = useState<KbCard[] | null>(null);
   const [presets, setPresets] = useState<KbCard[]>([]);
   const [loadError, setLoadError] = useState(false);
   const [life, setLife] = useState<KbCard | null>(null);
+  // 小麦最近整理了（从「今天」页搬过来：属于知识，不属于今天）
+  const [recent, setRecent] = useState<{ created: LifeLink[]; updated: LifeLink[] } | null>(null);
   const [collectFor, setCollectFor] = useState<string | undefined | null>(null);   // null = 关闭；undefined = 让小麦选
   const [openKb, setOpenKb] = useState<(KbCard & { official?: boolean; graph?: boolean }) | null>(null);
   const [creating, setCreating] = useState(false);
@@ -61,6 +69,7 @@ function KnowledgeHub() {
       .catch(() => { setLoadError(true); setCards([]); });
   };
   useEffect(() => {
+    lifeRecent(3).then(setRecent).catch(() => {});
     load();
     // 一次性修复旧数据：每个人物 / 地点只挂在真正提到 TA 的日记上（v1 = 2026-11-25 的修复）
     try {
@@ -90,7 +99,7 @@ function KnowledgeHub() {
   if (openKb) {
     return (
       <div className="min-h-screen bg-paper-bg pb-40">
-        <MemoriesHeader current="people" subtitle={openKb.title}>
+        <MemoriesHeader current={view} subtitle={openKb.title}>
           <div className="mt-2.5 flex items-center gap-2">
             <button type="button" onClick={() => { setOpenKb(null); load(); }} className="btn-secondary !h-7 !px-3 !text-xs">‹ 返回</button>
             <button type="button" onClick={() => setCollectFor(openKb.id)} className="btn-primary !h-7 !px-3 !text-xs">📥 收进这里</button>
@@ -120,18 +129,39 @@ function KnowledgeHub() {
 
   return (
     <div className="min-h-screen bg-paper-bg pb-40">
-      <MemoriesHeader current="people" subtitle="小麦帮你整理的人、地方，和你收藏的知识" />
+      <MemoriesHeader current={view} subtitle={`小麦从日记里记住的人和事${life ? ` · ${life.pages} 条` : ""}，还有你自己的知识库`} />
       <main className="max-w-2xl mx-auto px-4 pt-3 space-y-6">
+        {(<>
         {/* 🌾 我的生活 */}
+        {recent && (recent.created.length > 0 || recent.updated.length > 0) && (
+          <section className="rounded-2xl bg-gradient-to-br from-amber-50 to-paper-card border border-amber-100 px-4 py-3">
+            <div className="text-xs font-medium text-paper-ink mb-1.5">🌾 小麦最近整理了</div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {recent.created.length > 0 && <span className="text-[11px] text-paper-ink2">新认识了</span>}
+              {recent.created.map((l) => (
+                <button key={"c" + l.id} type="button" onClick={() => nav("/people/" + l.id)}
+                  className="text-xs px-2.5 py-0.5 rounded-full bg-paper-card border border-amber-200 text-paper-ink hover:bg-amber-50">
+                  {l.kind === "person" ? "👤" : l.kind === "place" ? "📍" : "✨"} {l.title}
+                </button>
+              ))}
+              {recent.updated.length > 0 && <span className="text-[11px] text-paper-ink2 ml-1">又多了解了</span>}
+              {recent.updated.map((l) => (
+                <button key={"u" + l.id} type="button" onClick={() => nav("/people/" + l.id)}
+                  className="text-xs px-2.5 py-0.5 rounded-full bg-paper-card border border-paper-line/70 text-paper-ink2 hover:text-paper-ink">{l.title}</button>
+              ))}
+            </div>
+          </section>
+        )}
+
         <section>
           <div className="flex items-baseline justify-between mb-2 px-1">
-            <h2 className="text-sm font-semibold text-paper-ink">🌾 我的生活</h2>
+            <h2 className="text-sm font-semibold text-paper-ink">👥 人和事</h2>
             <div className="flex items-center gap-2">
               <span className="text-[11px] text-paper-ink3">
                 {life ? `${life.pages} 页${life.pending ? ` · 还有 ${life.pending} 篇在整理` : ""}` : "从日记里自动整理"}
               </span>
               {life && life.pages > 0 && (
-                <button type="button" onClick={() => setOpenKb({ ...life, title: "🌾 我的生活 · 关系图", official: true, graph: true })}
+                <button type="button" onClick={() => setOpenKb({ ...life, title: "👥 人和事 · 关系图", official: true, graph: true })}
                   className="h-6 px-2.5 rounded-full text-[11px] border border-paper-line/70 bg-paper-card text-paper-ink2 hover:text-paper-ink">🕸️ 关系图</button>
               )}
             </div>
@@ -139,6 +169,11 @@ function KnowledgeHub() {
           <PeopleList embedded />
         </section>
 
+        </>)}
+
+        {(<>
+        {/* 小麦建议建的库（某个话题写够 5 篇）+ 好久没写到的人 */}
+        <KbGrowthCard suggestOnly />
         {/* 📚 我的知识库 */}
         <section>
           <div className="flex items-center justify-between mb-2 px-1">
@@ -149,7 +184,7 @@ function KnowledgeHub() {
             </div>
           </div>
           {cards === null ? (
-            <div className="text-center py-8 text-xs text-paper-ink2 animate-pulse">加载中…</div>
+            <div className="grid grid-cols-2 gap-3">{[0, 1, 2, 3].map((k) => <div key={k} className="skeleton h-24 rounded-2xl" />)}</div>
           ) : loadError ? (
             <div className="rounded-2xl border border-paper-line/70 bg-paper-card px-4 py-6 text-center">
               <div className="text-sm text-paper-ink">知识库暂时没加载出来</div>
@@ -161,7 +196,7 @@ function KnowledgeHub() {
               className="w-full rounded-2xl border-2 border-dashed border-paper-line px-4 py-6 text-center hover:bg-paper-surface transition">
               <div className="text-2xl mb-1">📚</div>
               <div className="text-sm text-paper-ink">建一个自己的知识库</div>
-              <div className="text-xs text-paper-ink2 mt-1">菜谱、读书笔记、旅行攻略、孩子的成长……一句话就能建好</div>
+              <div className="text-xs text-paper-ink2 mt-1">菜谱、读书笔记、旅行攻略、喜欢的文章……一句话就能建好</div>
             </button>
           ) : (
             <div className="grid grid-cols-2 gap-3">
@@ -172,7 +207,7 @@ function KnowledgeHub() {
                   {k.description && <div className="text-[11px] text-paper-ink2 mt-0.5 line-clamp-2 min-h-[2.2em]">{kbDescText(k.description)}</div>}
                   <div className="mt-2 flex items-center justify-between text-[11px] text-paper-ink3">
                     <span><b className="text-paper-ink text-sm">{k.pages}</b> 页</span>
-                    <span>{k.pending ? `⏳ ${k.pending} 份整理中` : ago(k.last_at)}</span>
+                    <span>{k.pending ? `⏳ ${k.pending} 份整理中` : k.week_new ? <b className="text-paper-accent">本周 +{k.week_new}</b> : ago(k.last_at)}</span>
                   </div>
                 </button>
               ))}
@@ -180,8 +215,9 @@ function KnowledgeHub() {
           )}
         </section>
 
-        {/* 🎁 官方知识库：现成的分类和范本，往里放内容就能用 */}
-        {presets.length > 0 && (
+        {/* 🎁 官方知识库：信息架构第 1 批起不再推荐（日记 App 不做学习库，避免定位跑偏）。
+            已经用过的官方库不受影响，照常出现在上面「我的知识库」里；这里只是不再展示“开始使用”。 */}
+        {SHOW_OFFICIAL_PRESETS && presets.length > 0 && (
           <section>
             <div className="flex items-baseline justify-between mb-2 px-1">
               <h2 className="text-sm font-semibold text-paper-ink">🎁 官方知识库</h2>
@@ -199,6 +235,7 @@ function KnowledgeHub() {
             </div>
           </section>
         )}
+        </>)}
       </main>
       <CollectSheet open={collectFor !== null} defaultKbId={collectFor ?? undefined} onClose={() => setCollectFor(null)} onDone={() => load()} />
       <BottomDock active="memories" />
@@ -256,7 +293,9 @@ function PeopleList({ embedded = false }: { embedded?: boolean }) {
         ) : items === null ? (
           <EmptyState mood="thinking" title="小麦翻日记中…" />
         ) : shown.length === 0 ? (
-          <EmptyState mood="happy" title={KIND_META[tab].empty} />
+          <EmptyState mood="happy" title={KIND_META[tab].empty}
+            hint={items.length === 0 ? "不用手动添加：写日记时自然地提到名字和地方，小麦会自动整理到这里（通常一小时内）" : undefined}
+            action={<button type="button" className="btn-primary !h-8 !text-xs rounded-full" onClick={() => nav("/editor")}>✍️ 去写一篇</button>} />
         ) : (
           <ul className="space-y-2">
             {shown.map((x) => (

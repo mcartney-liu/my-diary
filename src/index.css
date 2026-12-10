@@ -6,7 +6,7 @@
   --paper-line: #e8e0cc;
   --paper-ink: #2d1f14;
   --paper-ink2: #7a6a54;
-  --paper-ink3: #b0a28a;
+  --paper-ink3: #8f806a;
   --paper-accent: #8b6f47;
   --paper-accent2: #a68656;
   --shadow-card: 0 2px 12px -2px rgba(45,31,20,0.08);
@@ -20,7 +20,7 @@
   --paper-line: #d4e0c8;
   --paper-ink: #2d3a26;
   --paper-ink2: #5a6b52;
-  --paper-ink3: #93a48a;
+  --paper-ink3: #74866c;
   --paper-accent: #4a6741;
   --paper-accent2: #6b8e5a;
   --shadow-card: 0 2px 12px -2px rgba(45,58,38,0.08);
@@ -34,7 +34,7 @@
   --paper-line: #dce3ea;
   --paper-ink: #2d3748;
   --paper-ink2: #5a6b7a;
-  --paper-ink3: #919eab;
+  --paper-ink3: #6f7d8b;
   --paper-accent: #5c6b7a;
   --paper-accent2: #8a9aad;
   --shadow-card: 0 2px 12px -2px rgba(45,55,72,0.08);
@@ -383,9 +383,15 @@ html, body, #root { height: 100%; }
 html[data-font="hand"],  body[data-font="hand"]  { font-family: "Kalam", "Ma Shan Zheng", "楷体", "KaiTi", "STKaiti", system-ui, sans-serif; }
 html[data-font="pen"],   body[data-font="pen"]   { font-family: "Ma Shan Zheng", "Kalam", "楷体", "KaiTi", "STKaiti", system-ui, sans-serif; }
 html[data-font="sans"],  body[data-font="sans"]  { font-family: "PingFang SC", "Microsoft YaHei", "Helvetica Neue", system-ui, sans-serif; }
-/* 默认：全手写 — 同时覆盖 html 和 body，双重保险 */
-html                       { font-family: "Kalam", "Ma Shan Zheng", "楷体", "KaiTi", "STKaiti", system-ui, sans-serif; }
-body                       { font-family: "Kalam", "Ma Shan Zheng", "楷体", "KaiTi", "STKaiti", system-ui, sans-serif; }
+/* 默认（没设置过 / data-font="mix"）：界面用清楚的无衬线体，只有「有情感」的地方用手写体
+   —— 日记正文、编辑器、小麦说的话、大标题加 .font-story；新闻正文、按钮、列表、设置都是无衬线，读起来不累
+   用户在「我的 → 字体」里选「全手写」时，data-font="hand" 会让整个界面都变回手写 */
+html, body, html[data-font="mix"], body[data-font="mix"] { font-family: "PingFang SC", "Microsoft YaHei", "Helvetica Neue", system-ui, sans-serif; }
+html:not([data-font]) .font-story, html[data-font="mix"] .font-story,
+html:not([data-font]) .paper-editor, html[data-font="mix"] .paper-editor,
+html:not([data-font]) h1, html[data-font="mix"] h1 {
+  font-family: "Kalam", "Ma Shan Zheng", "楷体", "KaiTi", "STKaiti", system-ui, sans-serif;
+}
 
 body {
   margin: 0;
@@ -949,3 +955,51 @@ html {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
 }
+
+/* ===== 可读性（UI 优化）=====
+   原来大量 text-[9px] / [10px] / [11px]，手机上看不清：统一抬到 11px / 12px（只改字号，不动布局）
+   小按钮（「不感兴趣」「写写看法」「换一批」这类）加大点击区域：视觉不变，用伪元素把可点范围撑到约 40px 高 */
+.text-\[9px\]  { font-size: 11px !important; line-height: 1.35; }
+.text-\[10px\] { font-size: 11px !important; line-height: 1.4; }
+.text-\[11px\] { font-size: 12px !important; line-height: 1.45; }
+.tap-area { position: relative; }
+.tap-area::after { content: ""; position: absolute; inset: -12px -8px; }
+
+/* ===== 骨架屏：加载时的灰色占位块 ===== */
+.skeleton { position: relative; overflow: hidden; background: color-mix(in srgb, var(--paper-line, #e8e0cc) 55%, transparent); border-radius: 8px; }
+.skeleton::after {
+  content: ""; position: absolute; inset: 0; transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, rgba(255,255,255,.45), transparent);
+  animation: skeleton-shine 1.3s ease-in-out infinite;
+}
+@keyframes skeleton-shine { 100% { transform: translateX(100%); } }
+@media (prefers-reduced-motion: reduce) { .skeleton::after { animation: none; } }
+
+/* ===== 底部弹出面板（手机）：Modal 在窄屏时从底部滑上来 ===== */
+@keyframes sheet-up { from { transform: translateY(100%); } to { transform: translateY(0); } }
+@media (max-width: 639px) {
+  .modal-sheet-wrap { align-items: flex-end !important; padding: 0 !important; }
+  .modal-sheet { max-width: 100% !important; border-radius: 1.25rem 1.25rem 0 0 !important; animation: sheet-up .25s cubic-bezier(.2,.8,.2,1) both !important;
+    padding-bottom: env(safe-area-inset-bottom); max-height: 88vh !important; }
+}
+
+
+/* ============================================================
+   🖥️ 电脑版布局（html[data-layout="pc"]，见 src/layoutMode.ts）
+   底栏变成左侧竖向浮动胶囊；有导航的页面整体右移给它让位，底部不再留底栏空间
+   ============================================================ */
+html[data-layout="pc"] body:has(nav[aria-label="主导航"]) #root { padding-left: 112px; }
+html[data-layout="pc"] .dock-space { padding-bottom: 1.25rem; }
+
+/* 电脑版：各工具页 / 二级页的正文区放宽（编辑器不是 <main>，不受影响） */
+html[data-layout="pc"] main.max-w-xl,
+html[data-layout="pc"] main.max-w-2xl,
+html[data-layout="pc"] main.max-w-3xl { max-width: 56rem; padding-left: 1.5rem; padding-right: 1.5rem; }
+/* 电脑版：弹窗一律居中，不从底部滑上来 */
+html[data-layout="pc"] .modal-sheet-wrap { align-items: center !important; padding: 1rem !important; }
+html[data-layout="pc"] .modal-sheet { border-radius: 1rem !important; animation: modal-pop .2s ease-out both !important; }
+
+/* 电脑版：左边导航让出来的那条也用主题底色（原来露出 body 的米色，和墨林绿等主题不一致）；
+   兜底防横向溢出（宽内容自己滚，不把整页撑出屏幕） */
+html[data-layout="pc"] body:has(nav[aria-label="主导航"]) { background: var(--paper-bg); }
+html[data-layout="pc"] #root { overflow-x: clip; }

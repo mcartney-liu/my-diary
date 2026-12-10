@@ -8,6 +8,9 @@ import BottomDock from "./BottomDock";
 import { MemoriesHeader } from "./MemoriesSwitch";
 import LifeLinks from "./LifeLinks";
 import EmptyState from "./EmptyState";
+import WeekStrip from "./WeekStrip";
+import DiaryPreview from "./DiaryPreview";
+import { useIsPc } from "../layoutMode";
 
 interface Props {
   diaries: Diary[];
@@ -76,6 +79,10 @@ function groupByDate(diaries: Diary[]): { date: string; items: Diary[] }[] {
 
 export default function DiaryListPage({ diaries }: Props) {
   const nav = useNavigate();
+  // 电脑版：左边列表，右边直接看选中的那篇（点「编辑」才进编辑器）
+  const isPc = useIsPc();
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [showFilters, setShowFilters] = useState(false);
   const [search, setSearch] = useState("");
   const [moodFilter, setMoodFilter] = useState<string | null>(null);
   const [templateFilter, setTemplateFilter] = useState<string | null>(null);
@@ -187,7 +194,18 @@ export default function DiaryListPage({ diaries }: Props) {
           )}
         </div>
 
-        {/* 筛选：心情 / 类型 各一行，左边带标题；每项显示篇数，没有的不显示 */}
+        {/* 筛选：电脑版默认折叠成「筛选 ▾」（有筛选时显示数量），手机版照常展开 */}
+        {isPc && (
+          <div className="mt-2.5 flex items-center gap-2">
+            <button type="button" onClick={() => setShowFilters((v) => !v)}
+              className={`h-8 px-3 rounded-full text-xs border transition inline-flex items-center gap-1 ${hasFilter ? "bg-paper-ink text-paper-bg border-paper-ink" : "bg-paper-card border-paper-line/70 text-paper-ink2 hover:text-paper-ink"}`}>
+              筛选{hasFilter ? ` · ${[moodFilter, templateFilter, mediaFilter === "with-media" ? 1 : null].filter(Boolean).length}` : ""} {showFilters ? "▴" : "▾"}
+            </button>
+            {hasFilter && !showFilters && <span className="text-xs text-paper-ink2 truncate">{filterLabel}</span>}
+            {hasFilter && <button type="button" onClick={clearFilters} className="text-xs text-paper-accent">清除</button>}
+          </div>
+        )}
+        {(!isPc || showFilters) && (
         <div className="mt-2.5 space-y-1.5">
           <div className="flex items-center gap-2">
             <span className="shrink-0 w-8 text-[11px] text-paper-ink3">心情</span>
@@ -242,10 +260,14 @@ export default function DiaryListPage({ diaries }: Props) {
             </div>
           </div>
         </div>
+        )}
       </MemoriesHeader>
 
       {/* 日记列表 */}
-      <div className="max-w-2xl mx-auto px-4 pt-3 space-y-5">
+      <div className={isPc ? "max-w-6xl mx-auto px-6 pt-3 grid grid-cols-[minmax(0,420px)_minmax(0,1fr)] gap-5 items-start" : ""}>
+      <div className={isPc ? "min-w-0 space-y-5 pb-10" : "max-w-2xl mx-auto px-4 pt-3 space-y-5"}>
+        {/* 📅 这一周（从今天页搬来）：筛选 / 搜索时不显示 */}
+        {!hasFilter && <WeekStrip diaries={diaries} />}
         {hasFilter && (
           <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-50 border border-amber-100 text-xs">
             <span className="min-w-0 truncate text-amber-900">找到 <b>{filtered.length}</b> 篇 · {filterLabel}</span>
@@ -273,8 +295,9 @@ export default function DiaryListPage({ diaries }: Props) {
                   return (
                     <button
                       key={d.id}
-                      onClick={() => nav(`/editor/${d.id}`)}
-                      className="w-full text-left p-4 card hover:shadow-cardHover transition active:scale-[0.99]"
+                      onClick={() => (isPc ? setSelectedId(d.id) : nav(`/editor/${d.id}`))}
+                      onDoubleClick={() => isPc && nav(`/editor/${d.id}`)}
+                      className={`w-full text-left p-4 card hover:shadow-cardHover transition active:scale-[0.99] ${isPc && (selectedId ?? filtered[0]?.id) === d.id ? "!border-paper-accent ring-2 ring-paper-accent/20" : ""}`}
                     >
                       {/* 头部：心情 + 日期 + 时间 + 箭头 */}
                       <div className="flex items-center justify-between mb-2">
@@ -299,7 +322,7 @@ export default function DiaryListPage({ diaries }: Props) {
                             {d.title || firstBlockText(d) || "无标题"}
                           </h3>
                           {firstBlockText(d) && (
-                            <p className="text-xs text-paper-ink2 leading-relaxed line-clamp-2 mt-1">
+                            <p className="font-story text-sm text-paper-ink2 leading-relaxed line-clamp-2 mt-1">
                               {firstBlockText(d)}
                             </p>
                           )}
@@ -358,6 +381,12 @@ export default function DiaryListPage({ diaries }: Props) {
             </section>
           ))
         )}
+      </div>
+      {isPc && (
+        <div className="sticky top-4 min-w-0 self-start">
+          <DiaryPreview diary={filtered.find((x) => x.id === (selectedId ?? filtered[0]?.id)) ?? null} />
+        </div>
+      )}
       </div>
 
       {/* Tab 页：底栏常驻 */}

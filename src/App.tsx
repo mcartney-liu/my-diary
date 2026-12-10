@@ -34,6 +34,7 @@ const MilestonesPage = lazy(() => import("./components/MilestonesPage"));
 const PlanPage = lazy(() => import("./components/PlanPage"));
 const FinancePage = lazy(() => import("./components/FinancePage"));
 const SourcesPanel = lazy(() => import("./components/SourcesPanel"));
+const NewsFeedPage = lazy(() => import("./components/NewsFeedPage"));
 
 let prefetched = false;
 function prefetchPages() {
@@ -648,8 +649,10 @@ export default function App() {
         <Route path="/shelf" element={<BookShelfPage diaries={diaries} />} />
         <Route path="/sources" element={<SourcesPanel />} />
         <Route path="/xiaomai" element={<XiaomaiPage />} />
+              <Route path="/news" element={<NewsFeedPage />} />
         <Route path="/people" element={<PeoplePage />} />
         <Route path="/people/:id" element={<PeoplePage />} />
+              <Route path="/collections" element={<PeoplePage view="collections" />} />
         <Route
           path="/editor"
           element={<EditorPageWrapper mode="new" allDiaries={allDiaries} onUpsert={handleUpsert} onSoftDelete={handleSoftDelete} />}
@@ -715,6 +718,8 @@ function EditorPageWrapper(props: {
   return (
     <EditorPage
       initialDiary={existing}
+      // 「补写昨天」：/editor?date=YYYY-MM-DD 新建时预填日期（不允许未来）
+      initialDate={!existing && /^\d{4}-\d{2}-\d{2}$/.test(sp.get("date") || "") && (sp.get("date") as string) <= fmtDateLocal(new Date()) ? (sp.get("date") as string) : undefined}
       initialTemplateId={effectiveTemplateId}
       initialPolished={initialPolished}
       onSave={async (d) => { await props.onUpsert(d); }}

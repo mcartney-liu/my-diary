@@ -10,6 +10,7 @@ import PaperLibrary from "./PaperLibrary";
 import WikiTemplatesView from "./WikiTemplatesView";
 import Captcha from "./Captcha";
 import BottomDock from "./BottomDock";
+import { useLayoutSetting, useIsPc, LAYOUT_LABEL, type LayoutSetting } from "../layoutMode";
 
 interface MemoryItem { id: number; type: string; content: string; confidence: number; status: string; created_at: string; }
 
@@ -43,6 +44,9 @@ function getAvatarImg(key?: string): string | null {
 }
 
 export default function ProfilePage() {
+  const [layout, setLayout] = useLayoutSetting();
+  // 电脑版：左栏 个人卡片 + 工具，右栏 统计 / 模板 / 记忆
+  const isPc = useIsPc();
   const nav = useNavigate();
   const auth = useAuth();
   // 🔑 首帧优先用缓存：有上一份资料就直接渲染，不再整页「加载中...」
@@ -67,7 +71,7 @@ export default function ProfilePage() {
   const [fbType, setFbType] = useState("suggestion");
   const [fbTitle, setFbTitle] = useState("");
   const [fbContent, setFbContent] = useState("");
-  const [fontSetting, setFontSetting] = useState(localStorage.getItem("mydiary_font") || "hand");
+  const [fontSetting, setFontSetting] = useState(localStorage.getItem("mydiary_font") || "mix");
   const [showFontPicker, setShowFontPicker] = useState(false);
   const [showSettings, setShowSettings] = useState(false); // ⭐ 齿轮弹出菜单
   // 设置弹窗
@@ -140,8 +144,16 @@ export default function ProfilePage() {
         setThemeSetting(data.profile.theme);
       }
       // 如果后端存了 font，覆盖 localStorage（换设备同步用）
-      if (data.profile.font && data.profile.font !== fontSetting) {
-        setFontSetting(data.profile.font);
+      // ⚠️ 数据库 font 列默认值是 'hand'：老用户没手动选过也会是 hand。
+      //    UI 优化后默认改成 mix（日记手写、界面无衬线），这里一次性把「默认的 hand」迁到 mix；
+      //    之后用户自己再选 hand，就按用户的来（mydiary.font.migrated=v1 标记只迁一次）
+      let font = data.profile.font;
+      if (font === "hand" && localStorage.getItem("mydiary.font.migrated") !== "v1") {
+        font = "mix"; patchProfile({ font: "mix" }).catch(() => {});
+      }
+      try { localStorage.setItem("mydiary.font.migrated", "v1"); } catch {}
+      if (font && font !== fontSetting) {
+        setFontSetting(font);
       }
     }
   }, [data]);
@@ -326,7 +338,7 @@ export default function ProfilePage() {
     <div className="min-h-screen bg-paper-bg pb-24">
       {/* 顶部 */}
       <header className="sticky top-0 z-20 backdrop-blur-sm bg-paper-bg/85 border-b border-paper-line/60 header-safe">
-        <div className="max-w-3xl mx-auto px-4 py-3 flex items-center gap-3">
+        <div className={`mx-auto py-3 flex items-center gap-3 ${isPc ? "max-w-6xl px-6" : "max-w-3xl px-4"}`}>
           <h1 className="text-paper-ink font-semibold text-lg tracking-wide flex-1">我的</h1>
           {/* ⭐ 右上角齿轮按钮 */}
           <div className="relative">
@@ -358,10 +370,25 @@ export default function ProfilePage() {
                     <span>🖋️</span>
                     <span className="flex-1 text-left">字体样式</span>
                     <span className="text-xs text-paper-ink2">
-                      {fontSetting === "hand" ? "全手写" : fontSetting === "pen" ? "钢笔中文" : "系统默认"}
+                      {fontSetting === "mix" ? "日记手写" : fontSetting === "hand" ? "全手写" : fontSetting === "pen" ? "钢笔中文" : "系统默认"}
                     </span>
                     <span className="text-paper-ink3">›</span>
                   </button>
+                  {/* 🖥️ 界面布局：自动 / 电脑版 / 手机版（存本机） */}
+                  <div className="w-full flex items-center gap-3 px-4 py-3 text-sm text-paper-ink">
+                    <span>🖥️</span>
+                    <span className="flex-1 text-left">界面布局</span>
+                    <div className="flex p-0.5 rounded-full bg-paper-line/40">
+                      {(["auto", "pc", "mobile"] as LayoutSetting[]).map((k) => (
+                        <button
+                          key={k}
+                          type="button"
+                          onClick={() => setLayout(k)}
+                          className={`h-6 px-2 rounded-full text-xs transition ${layout === k ? "bg-paper-card text-paper-ink font-medium shadow-sm" : "text-paper-ink2"}`}
+                        >{LAYOUT_LABEL[k]}</button>
+                      ))}
+                    </div>
+                  </div>
                   <button
                     onClick={() => { setShowSettings(false); setShowThemeModal(true); }}
                     className="w-full flex items-center gap-3 px-4 py-3 text-sm text-paper-ink hover:bg-paper-surface transition"
@@ -490,7 +517,8 @@ export default function ProfilePage() {
         </div>
       </header>
 
-      <main className="max-w-3xl mx-auto px-4 pt-5 space-y-5 animate-fade-up">
+      <main className={isPc ? "max-w-6xl mx-auto px-6 pt-5 pb-10 grid grid-cols-[360px_minmax(0,1fr)] gap-5 items-start animate-fade-up" : "max-w-3xl mx-auto px-4 pt-5 space-y-5 animate-fade-up"}>
+        <div className={isPc ? "space-y-5 min-w-0 sticky top-20" : "space-y-5"}>
         {/* 用户卡片 */}
         <section className="bg-paper-card rounded-card shadow-card border border-paper-line/50 p-5">
           <div className="flex items-center gap-4">
@@ -547,17 +575,31 @@ export default function ProfilePage() {
           </div>
         </section>
 
-        {/* 知识库入口统一到「回忆 → 知识」 */}
-        <button type="button" onClick={() => nav("/people")}
-          className="w-full flex items-center gap-3 px-4 py-3 rounded-2xl bg-paper-card border border-paper-line/70 shadow-card text-left hover:shadow-cardHover transition">
-          <span className="text-xl">📚</span>
-          <span className="flex-1 min-w-0">
-            <span className="block text-sm font-medium text-paper-ink">知识</span>
-            <span className="block text-xs text-paper-ink2">我的生活、我的知识库，都搬到了「回忆 → 知识」</span>
-          </span>
-          <span className="text-paper-ink3">›</span>
-        </button>
+        {/* 🧰 工具：记账、计划、纪念日、胶囊、标签、书柜、回收站统一放这里（信息架构第 1 批） */}
+        <section className="rounded-2xl bg-paper-card border border-paper-line/70 shadow-card px-4 py-3">
+          <div className="text-xs font-medium text-paper-ink2 mb-2">🧰 工具</div>
+          <div className="grid grid-cols-4 gap-2">
+            {[
+              { icon: "💰", label: "记账", path: "/finance" },
+              { icon: "🎯", label: "计划", path: "/plans" },
+              { icon: "🎈", label: "纪念日", path: "/milestones" },
+              { icon: "🫧", label: "时光胶囊", path: "/capsule" },
+              { icon: "🏷️", label: "标签", path: "/tags" },
+              { icon: "📚", label: "书柜", path: "/shelf" },
+              { icon: "📚", label: "知识库", path: "/collections" },
+              { icon: "🗑️", label: "回收站", path: "/trash" },
+            ].map((q) => (
+              <button key={q.path} type="button" onClick={() => nav(q.path)}
+                className="flex flex-col items-center gap-1 py-2 rounded-xl hover:bg-paper-surface active:scale-95 transition">
+                <span className="text-xl leading-none">{q.icon}</span>
+                <span className="text-[11px] text-paper-ink2">{q.label}</span>
+              </button>
+            ))}
+          </div>
+        </section>
 
+        </div>
+        <div className={isPc ? "space-y-5 min-w-0" : "space-y-5"}>
         {/* Tab bar — 资料 / 知识已并入「回忆 → 知识」 */}
         <div className="flex gap-1 p-1 bg-paper-card rounded-card shadow-card border border-paper-line/50">
           {[
@@ -735,6 +777,7 @@ export default function ProfilePage() {
         <p className="text-center text-paper-ink3 text-xs pt-2">
           MyDiary · 纸风格日记 · Powered by Cloudflare
         </p>
+        </div>
       </main>
 
       {/* 📮 反馈弹窗 */}
@@ -1255,19 +1298,20 @@ export default function ProfilePage() {
 
             <div className="p-5 space-y-3">
               {[
-                { key: "hand", label: "全手写（推荐）", desc: "中文钢笔 + 英文手写", sample: "MyDiary 2026 ✨ 今天天气不错～" },
+                { key: "mix",  label: "日记手写（推荐）", desc: "日记和小麦用手写，其他地方清楚好读", sample: "MyDiary 2026 ✨ 今天天气不错～" },
+                { key: "hand", label: "全手写", desc: "中文钢笔 + 英文手写，整个界面都是手写", sample: "MyDiary 2026 ✨ 今天天气不错～" },
                 { key: "pen",  label: "钢笔中文",       desc: "中文手写，英文印刷", sample: "MyDiary 2026 ✨ 今天天气不错～" },
                 { key: "sans", label: "系统默认",       desc: "简洁印刷体",       sample: "MyDiary 2026 ✨ 今天天气不错～" },
               ].map(o => {
                 const active = fontSetting === o.key;
                 const fontFamily =
-                  o.key === "hand" ? `"Kalam", "Ma Shan Zheng", "楷体", "KaiTi", system-ui, sans-serif` :
+                  o.key === "hand" || o.key === "mix" ? `"Kalam", "Ma Shan Zheng", "楷体", "KaiTi", system-ui, sans-serif` :
                   o.key === "pen"  ? `"Ma Shan Zheng", "Kalam", "楷体", "KaiTi", system-ui, sans-serif` :
                                      `"PingFang SC", "Microsoft YaHei", system-ui, sans-serif`;
                 return (
                   <button
                     key={o.key}
-                    onClick={() => { setFontSetting(o.key); patchProfile({ font: o.key }); setShowFontPicker(false); }}
+                    onClick={() => { try { localStorage.setItem("mydiary.font.migrated", "v1"); } catch {} setFontSetting(o.key); patchProfile({ font: o.key }); setShowFontPicker(false); }}
                     className={[
                       "w-full text-left p-4 rounded-xl border-2 transition flex items-center gap-4",
                       active

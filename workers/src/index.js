@@ -28,6 +28,7 @@ import {
   saveDiaryToWikiSources, removeDiaryFromWiki, autoIngestLifeKbs,
   handleLifeOverview, handleLifePage, handleLifeRename, handleLifeMerge, handleLifeDelete,
   handleLifeByDiaries, handleLifeRecent, handleKbOverview, handleKbQuickCreate, handleKbCollect, handleLifeRepairLinks, handleKbCleanDescriptions,
+  handleKbGrowth, handleKbMentionIndex, handleKbSuggestCreate,
   handleWikiListPages, handleWikiGetPage, handleWikiUpdatePage, handleWikiDeletePage, handleWikiGenerateEntity, handleWikiSearch, handleWikiGraph,
   handleWikiIngestAll,
   handleWikiReindexVectors, pageVectorText,
@@ -36,7 +37,7 @@ import {
   handleWikiDebugLog,
   handleWikiSuggestTitle, handleWikiCheckMatch,
   handleWikiAIDesignCategories, handleWikiOptimizeDescription,
-  dblog,
+  dblog, logActivity as logXiaomaiActivity, LIFE_KB_SLUG,
 } from "./wiki.js";
 
 const ALLOWED_ORIGINS = [
@@ -105,6 +106,10 @@ export default {
       ctx.waitUntil(resetDemoAccount(env));
     } else {
       ctx.waitUntil(autoIngestLifeKbs(env).catch(e => console.error("[cron] auto ingest fail:", e.message)));
+      // 今日看点内容池：超过 7 天的正文 / 图片链接清掉，只留目录
+      ctx.waitUntil(purgeNewsPool(env));
+      // 今日灵感：后台把各频道准备好（用户打开时直接读，不用等抓来源和 AI）
+      ctx.waitUntil(refreshAllNewsChannels(env).catch(e => console.error('[cron] news refresh fail:', e.message)));
     }
   },
   async fetch(request, env, ctx) {
@@ -162,6 +167,10 @@ export default {
       ["POST",   "/api/ai/reply",        handleDiaryReply],
       ["POST",   "/api/ai/daily-note",   handleDailyNote],
       ["GET",    "/api/news",            handleNews],
+      ["GET",    "/api/xiaomai/activity", handleXiaomaiActivity],
+      ["GET",    "/api/news/days",       handleNewsDays],
+      ["POST",   "/api/news/detail",     handleNewsDetail],
+      ["POST",   "/api/news/track",      handleNewsTrack],
       ["GET",    "/api/memory",          handleListMemory],
       ["POST",   "/api/memory",          handleAddMemory],
       ["PUT",    "/api/memory",          handleEditMemory],
@@ -233,6 +242,9 @@ export default {
       ["POST",   "/api/kb/quick-create",                  handleKbQuickCreate],
       ["POST",   "/api/kb/collect",                       handleKbCollect],
       ["POST",   "/api/kb/clean-descriptions",            handleKbCleanDescriptions],
+      ["GET",    "/api/kb/growth",                        handleKbGrowth],
+      ["GET",    "/api/kb/mention-index",                 handleKbMentionIndex],
+      ["POST",   "/api/kb/suggest-create",                handleKbSuggestCreate],
       ["POST",   "/api/wiki/ai-design-categories",               handleWikiAIDesignCategories],
       ["POST",   "/api/wiki/optimize-description",              handleWikiOptimizeDescription],
       ["POST",   "/api/transcribe",                              handleTranscribe],
@@ -1638,11 +1650,11 @@ async function extractMemoryCandidates(env, userMsg, _aiReply) {
   ];
   try {
     // 用 Workers AI 免费模型（快速稳定，不依赖 Agnes）
-    const res = await env.AI.run('@cf/meta/llama-3.1-8b-instruct', {
+    const res = await env.AI.run(LLM_MODEL, {
       messages: msgs,
       max_tokens: 300,
     });
-    const raw = res?.response || res?.output || (typeof res === 'string' ? res : JSON.stringify(res));
+    const raw = workersAIText(res) || res?.output || (typeof res === 'string' ? res : JSON.stringify(res));
     console.log('[extract] raw=', String(raw).slice(0, 200));
     // 用正则提取 JSON 块
     const m = String(raw).match(/\{[\s\S]*\}/);
@@ -1792,7 +1804,8 @@ function float32ToJson(arr) { return JSON.stringify(Array.from(arr)); }
 function jsonToFloat32(text) { return new Float32Array(JSON.parse(text)); }
 
 const EMBEDDING_MODEL = '@cf/baai/bge-m3';
-const LLM_MODEL = '@cf/qwen/qwen3.8-27b';
+// Workers AI 兜底模型：llama-3.1-8b 已于 2026-05-30 下线（报 5028）；qwen 太贵 → glm-4.7-flash（和 wiki.js 一致）
+const LLM_MODEL = '@cf/zai-org/glm-4.7-flash';
 const LLM_MODEL_NAME = 'agnes-3.0-flash';
 // 小麦问答检索参数
 const HISTORY_MSG_MAX_CHARS = 1200; // 每条历史消息最多带多少字（原 500，长回答被截断后小麦会"忘了"自己说过什么）
@@ -1800,7 +1813,7 @@ const RAG_SCAN_LIMIT = 200;       // 每次最多扫描最近多少篇日记的�
 const RERANK_MIN_SCORE = 0.05;    // reranker 相关度下限（初始值，需按实际数据校准）
 const VECTOR_MIN_SCORE = 0.45;    // rerank 失败时的向量相似度下限（bge-m3，初始值）
 
-// 统一 LLM 调用：优先走 agnes-3.0-flash，失败/fallback 用 Workers AI llama-3.1-8b
+// 统一 LLM 调用：优先走 agnes-3.0-flash，失败/fallback 用 Workers AI qwen
 // ===== 流式输出工具 =====
 // 解析 SSE 字节流：兼容 OpenAI 格式（choices[0].delta.content）和 Workers AI 格式（response）
 async function readSSEText(stream, onText) {
@@ -1913,8 +1926,15 @@ function sseResponse(ctx, run) {
   });
 }
 
+// 最近一次 callLLM 的失败原因（同一个请求里读，用来在接口返回里带上诊断信息；tail 连不上时也能看到）
+let LAST_LLM_TRACE = [];
+function workersAIText(r) {
+  const t = typeof r === 'string' ? r : (r?.response ?? r?.choices?.[0]?.message?.content ?? r?.result?.response ?? '');
+  return String(typeof t === 'string' ? t : JSON.stringify(t)).replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+}
 async function callLLM(env, messages, maxTokens = 512, onDelta = null) {
   if (typeof onDelta === 'function') return callLLMStreaming(env, messages, maxTokens, onDelta);
+  LAST_LLM_TRACE = [];
   // strip BOM + trim（PowerShell 管道设 secret 会带 BOM）
   const endpoint = String(env.AGNES_ENDPOINT || '').replace(/^\uFEFF+/, '').trim();
   const apiKey = String(env.AGNES_API_KEY || '').replace(/^\uFEFF+/, '').trim();
@@ -1936,24 +1956,31 @@ async function callLLM(env, messages, maxTokens = 512, onDelta = null) {
       if (res.ok) {
         const data = await res.json();
         const content = data?.choices?.[0]?.message?.content || '';
-        if (content) return content;
+        if (content) { LAST_LLM_TRACE.push('agnes ok'); return content; }
+        LAST_LLM_TRACE.push('agnes 空内容: ' + JSON.stringify(data?.choices?.[0] || data || {}).slice(0, 160));
         console.warn('[callLLM] agnes 返回空内容，fallback', JSON.stringify(data?.choices?.[0] || {}).slice(0, 200));
       } else {
         const errText = await res.text().catch(() => '');
+        LAST_LLM_TRACE.push(`agnes HTTP ${res.status}: ` + errText.slice(0, 160));
         console.warn(`[callLLM] agnes HTTP ${res.status}，fallback:`, errText.slice(0, 200));
       }
     } catch (e) {
+      LAST_LLM_TRACE.push('agnes 异常: ' + (e?.name === 'AbortError' ? '超时 20 秒' : e?.message));
       console.warn('[callLLM] agnes 失败，fallback:', e.message);
     }
   }
+  else LAST_LLM_TRACE.push('agnes 未配置（缺 AGNES_ENDPOINT / AGNES_API_KEY）');
   // fallback: Workers AI llama
   try {
     const r = await env.AI.run(LLM_MODEL, { messages, max_tokens: maxTokens, reasoning: { effort: 'low' }, temperature: 0.3 });
-    const content = r?.response || '';
-    if (content) return content;
+    // qwen3 在 Workers AI 上可能返回 OpenAI 格式（choices），也可能带 <think> 思考内容：统一取正文
+    const content = workersAIText(r);
+    if (content) { LAST_LLM_TRACE.push('workers-ai ok'); return content; }
+    LAST_LLM_TRACE.push('workers-ai 空 response: ' + JSON.stringify(r || {}).slice(0, 120));
     console.warn('[callLLM] Workers AI 返回空 response');
     return '';
   } catch (e) {
+    LAST_LLM_TRACE.push('workers-ai 异常: ' + String(e?.message || e).slice(0, 160));
     console.error('[callLLM] Workers AI 也失败了:', e?.message || e);
     return '';
   }
@@ -1967,7 +1994,7 @@ async function embedText(env, text) {
 
 // ========== ASR：语音转文字（Workers AI Whisper） ==========
 // 前端用 MediaRecorder 录音 → Blob → POST /api/transcribe（application/octet-stream）
-async function handleTranscribe(request, env) {
+async function handleTranscribe(request, env, _JWT_SECRET, _params, ctx) {
   // 必须登录才能用 Whisper 转写——防匿名滥用 Workers AI 额度
   const user = await authUser(request, jwtSecrets(env));
   if (!user) return json({ error: "unauthorized" }, 401);
@@ -2004,6 +2031,8 @@ async function handleTranscribe(request, env) {
     const text = (res?.text || '').trim();
     const cost = Date.now() - startTs;
     console.log(`[asr] 转写完成 ${text.length}字, 耗时 ${cost}ms`);
+    // 「小麦这几天帮你做了」：语音变文字（只记转写成功、有内容的）
+    if (text) ctx?.waitUntil?.(logXiaomaiActivity(env, user.uid, 'voice', { chars: text.length }));
 
     return json({
       text,
@@ -2060,7 +2089,7 @@ async function callWorkersAI_LLM(env, question, context, topK, totalIndexed, his
   // 事实 + 片段 + 结构化数据 放进 system，保持 messages 里只有一条最后的 user（当前问题）
   const facts = `【事实】
 - 用户一共有 **${totalIndexed}** 篇已索引日记
-- 语义检索到 ${topK} 篇日记片段（可能和当前问题无关，不相关就忽略）：
+- 语义检索到 ${topK} 条片段（日记片段用 [数字] 标记；用户知识库里的内容用 [知识N·库名·条目] 标记，同样可以引用；可能和当前问题无关，不相关就忽略）：
 ${context || '（没有检索到相关日记）'}
 ${structuredFacts ? '\n\n【用户的结构化数据（权威事实，优先使用）】\n' + structuredFacts : ''}`;
   const memoryBlock = memoriesText ? `\n【关于这个用户，你记住了】\n${memoriesText}\n（在回答时自然地用上这些记忆，不要说"根据我的记忆"之类的话）` : '';
@@ -2273,6 +2302,8 @@ async function askDiaryCore(env, user, body, ctx, io = {}) {
     const factsPromise = Promise.all([loadStructuredFacts(env, user.uid), loadMemories(env, user.uid)]);
     factsPromise.catch(() => {});
     const qVec = await embedText(env, ragQuery);
+    // 🧠 一个输入框问全部（body.scope === 'all'）：同一个问题向量，再查人和事 + 全部知识库的页面
+    const wikiPromise = (body.scope === 'all' && qVec) ? searchAllWikiPages(env, user.uid, qVec, extractKeywords(ragQuery)).catch(() => []) : Promise.resolve([]);
     if (!qVec) return ({ answer: '抱歉，小麦这会儿有点忙不过来，稍后再试试吧 🙏', sources: [] });
     // 旧 SQL 按 diary_id(随机 UUID) 倒序取 50 → 等于随机 50 篇，且包含回收站/已硬删日记
     const [rows, countRow] = await Promise.all([
@@ -2306,7 +2337,7 @@ async function askDiaryCore(env, user, body, ctx, io = {}) {
     }).sort((a, b) => b.score - a.score);
 
     const totalIndexed = countRow?.c ?? rows.results.length;   // 真实日记总数（不是扫描条数）
-    if (!rows.results.length && !looksPersonal) return answerGeneral();
+    if (!rows.results.length && !looksPersonal && body.scope !== 'all') return answerGeneral();
     // 先多捞几条候选，给 reranker 精排的空间
     const CANDIDATE_COUNT = Math.min(12, rows.results.length);
     let candidates = scored.slice(0, CANDIDATE_COUNT);
@@ -2342,11 +2373,15 @@ async function askDiaryCore(env, user, body, ctx, io = {}) {
       : (c.vecScore ?? 0) >= VECTOR_MIN_SCORE;
     const top = candidates.slice(0, FINAL_TOP_K).filter(isRelevant);
     const contextParts = top.map((s, i) => `[${i+1}] ${s.content.slice(0, 400)}`);
+    const wikiTop = await wikiPromise;
+    wikiTop.forEach((w, i) => contextParts.push(`[知识${i+1}·${w.kb_title}·${w.title}] ${(w.summary ? w.summary + '\n' : '') + (w.content || '').slice(0, 400)}`));
     // 没有相关日记、问题也不像在问自己 → 走常识兜底
     if (!contextParts.length && !looksPersonal) return answerGeneral();
     const context = contextParts.join('\n\n');
 
     const sources = top.map(s => ({ diary_id: s.diary_id, date: s.date || '', score: Math.round((s.rerankScore ?? s.score) * 1000) / 1000, content: (s.content || '').slice(0, 300) }));
+    // 知识库来源：带 kb_id / page_id，前端用来显示「☕ 咖啡笔记 · 手冲比例」并点开
+    for (const w of wikiTop) sources.push({ kind: 'wiki', kb_id: w.kb_id, kb_title: w.kb_title, page_id: w.id, title: w.title, summary: (w.summary || '').slice(0, 120), score: Math.round(w.score * 1000) / 1000 });
     if (sources.length) io.onSources?.(sources);   // 流式：检索完先把引用发给前端
 
     const [structuredFacts, memoriesText] = await factsPromise;
@@ -2385,6 +2420,28 @@ async function askDiaryCore(env, user, body, ctx, io = {}) {
     console.error('[ask] 失败:', e.message);
     return ({ answer: '抱歉，小麦这会儿有点忙不过来，稍后再试试吧 🙏', sources: [] });
   }
+}
+
+// ===== 一个输入框问全部：跨所有知识库（含人和事）检索页面 =====
+// 只用标题/摘要/已有向量粗排（不额外调 embedding，问题向量和日记检索共用），取前 3 条补正文
+async function searchAllWikiPages(env, uid, qVec, keywords) {
+  const rows = (await env.DB.prepare(
+    `SELECT p.id, p.kb_id, p.title, p.summary, p.vector, k.title AS kb_title
+       FROM wiki_pages p JOIN wiki_knowledge_bases k ON k.id = p.kb_id
+      WHERE p.user_id=? AND p.is_system=0 ORDER BY p.updated_at DESC LIMIT 800`
+  ).bind(uid).all()).results || [];
+  const scored = rows.map((p) => {
+    let v = 0;
+    if (p.vector) { try { v = cosineSimilarity(qVec, jsonToFloat32(p.vector)); } catch {} }
+    const kw = keywordScore((p.title || '') + ' ' + (p.summary || ''), keywords);
+    return { ...p, vector: undefined, score: 0.7 * v + 0.3 * kw, vecScore: v, kw };
+  }).filter((p) => p.vecScore >= VECTOR_MIN_SCORE + 0.05 || p.kw > 0.5)
+    .sort((a, b) => b.score - a.score).slice(0, 3);
+  if (!scored.length) return [];
+  const body = (await env.DB.prepare(`SELECT id, content FROM wiki_pages WHERE id IN (${scored.map(() => '?').join(',')})`)
+    .bind(...scored.map((p) => p.id)).all()).results || [];
+  const byId = Object.fromEntries(body.map((b) => [b.id, b.content || '']));
+  return scored.map((p) => ({ ...p, content: byId[p.id] || '' }));
 }
 
 // ===== buildWikiContractPrompt：输出契约 prompt =====
@@ -2433,7 +2490,7 @@ async function handleWikiAskImport(env, user, question, kb, web_search) {
     let matchResult = { level: 'high', reason: '', suggested_category: null };
     if (!isFixedTrigger) {
       try {
-        const matchResp = await env.AI.run('@cf/meta/llama-3.1-8b-instruct', {
+        const matchResp = await env.AI.run(LLM_MODEL, {
           messages: [{
             role: 'user',
             content: `判断这个问题和知识库「${kb.title}」的主题相关性：
@@ -2443,7 +2500,7 @@ async function handleWikiAskImport(env, user, question, kb, web_search) {
 理由：xxx`
           }]
         });
-        const text = matchResp?.response?.trim?.() || '';
+        const text = workersAIText(matchResp);
         if (text.startsWith('LOW')) matchResult.level = 'low';
         else if (text.startsWith('MEDIUM')) matchResult.level = 'medium';
       } catch {}
@@ -2537,11 +2594,11 @@ async function handleWikiSuggestEntities(request, env, JWT_SECRET, params) {
 不要和已有页面重复。
 每行一个，格式：分类名|实体名`;
 
-      const resp = await env.AI.run('@cf/meta/llama-3.1-8b-instruct', {
+      const resp = await env.AI.run(LLM_MODEL, {
         messages: [{ role: 'user', content: prompt }],
         max_tokens: 200,
       });
-      const text = resp?.response || '';
+      const text = workersAIText(resp);
       const lines = text.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('-') && !l.startsWith('*'));
       for (const line of lines) {
         const parts = line.split('|');
@@ -2894,7 +2951,7 @@ ${contextBlock}
 // 不是总结、不是建议，是像朋友一样的回应；能联想到过去的日记时自然提一句
 // 入参 { diary_id }，返回 { reply, ref: { diary_id, date } | null }
 const REPLY_PAST_MIN_SCORE = 0.6;   // 联想过去日记的相似度下限（bge-m3，初始值，需校准）
-async function handleDiaryReply(request, env) {
+async function handleDiaryReply(request, env, _JWT_SECRET, _params, ctx) {
   const user = await authUser(request, jwtSecrets(env));
   if (!user) return json({ error: 'unauthorized' }, 401);
   const { diary_id } = await readBody(request);
@@ -2956,6 +3013,7 @@ ${memoriesText ? '\n【你记得关于 TA 的事】\n' + memoriesText + '\n（�
       { role: 'system', content: sys },
       { role: 'user', content: `日期：${diary.date}${diary.mood_id ? '｜心情：' + diary.mood_id : ''}\n${text}` },
     ], 120) || '').trim().replace(/^["“'「]+|["”'」]+$/g, '').slice(0, 120);
+    if (reply && ref?.diary_id) ctx?.waitUntil?.(logXiaomaiActivity(env, user.uid, 'recall', { diary_id: diary.id, ref_id: ref.diary_id, ref_date: ref.date }));
     return json({ reply, ref: reply ? ref : null });
   } catch (e) {
     console.error('[reply] 失败:', e.message);
@@ -3008,47 +3066,815 @@ ${memoriesText ? '\n【你记得关于 TA 的事】\n' + memoriesText : ''}${rec
   }
 }
 
+// 规则兜底：按关键词给新闻贴分类（AI 挑选失败时用）
+const NEWS_TAGS = ['生活', '科技', '国际', '财经', '社会', '体育', '文娱', '健康'];
+function guessNewsTag(title) {
+  const t = String(title || '');
+  if (/神舟|航天|火箭|卫星|芯片|AI|人工智能|机器人|科技|5G|手机|量子/.test(t)) return '科技';
+  if (/油价|房价|物价|天气|降温|出行|高铁|假期|快递|社保|公积金|医保|学校|高考/.test(t)) return '生活';
+  if (/央行|股|基金|GDP|经济|降息|汇率|MLF|逆回购|财政|关税/.test(t)) return '财经';
+  if (/美国|俄罗斯|乌克兰|日本|欧盟|联合国|总统|外长|以色列|巴基斯坦|朝鲜|印度/.test(t)) return '国际';
+  if (/足球|篮球|奥运|冠军|比赛|联赛|世界杯/.test(t)) return '体育';
+  if (/电影|票房|演唱会|综艺|剧|明星/.test(t)) return '文娱';
+  if (/医院|疫苗|健康|流感|病/.test(t)) return '健康';
+  return '社会';
+}
+
+// 小麦从 15 条里挑 3 条和生活相关、轻松一点的，缩短标题、配一句话（结果随 /api/news 缓存 30 分钟，所有用户共用）
+async function pickNewsWithXiaomai(env, items, channel = 'news') {
+  // 挑一个「候选池」（最多 8 条）：前端再按每个人的兴趣 / 今天的心情 / 不感兴趣的分类从里面选 3 条，AI 不用按人调用
+  if (!items?.length) return null;
+  // 有摘要的来源（RSS）把摘要前 80 字也给小麦，帮它判断；60s 只有标题
+  const list = items.slice(0, 20).map((n, i) => `${i}. ${n.srcTags?.length ? '[' + n.srcTags.join('/') + '] ' : ''}${n.title}${n.summary ? '｜' + newsPlain(n.summary).slice(0, 80) : ''}`).join('\n');
+  const sys = channel !== 'news' ? newsChannelPrompt(channel) : ('你是日记 App 里的小伙伴"小麦"，语气温暖、口语化。从用户给的新闻里挑 12 条（不足 12 条就全挑），按推荐程度排序：优先和普通人生活相关、积极或有趣的；尽量覆盖不同分类；避开灾难、伤亡、犯罪、政治争议。'
+    + '每条输出：i（原序号）、tag（只能是 ' + NEWS_TAGS.join('/') + ' 之一）、title（新闻标题，25~40 字，必须交代清楚“谁/什么事 + 时间或地点 + 关键数字或结果”，像正式新闻标题一样有信息量；原标题已经清楚就基本照用，只去掉多余修饰，不要缩成口号，不加引号）、say（小麦的一句话，30 字以内，可带 1 个 emoji，说这件事对普通人意味着什么或一个实用小建议，不要重复标题）。'
+    + '另外给每条一个 light（true=轻松积极，false=偏严肃或沉重）。只输出 JSON：{"picks":[{"i":0,"tag":"生活","title":"...","say":"...","light":true}]}');
+  const raw = await callLLM(env, [
+    { role: 'system', content: sys },
+    { role: 'user', content: list },
+  ], 1000);
+  const m = String(raw || '').match(/\{[\s\S]*\}/);
+  if (!m) return null;
+  let j; try { j = JSON.parse(m[0]); } catch { return null; }
+  const out = [];
+  for (const p of (j?.picks || [])) {
+    const src = items[Number(p?.i)];
+    if (!src || out.some((o) => o.full === src.title)) continue;
+    out.push({
+      title: String(p.title || src.title).slice(0, 60),
+      full: src.title,
+      link: src.link,
+      summary: src.summary || '',
+      image: src.image || '',
+      published: src.published || 0,
+      source: src.source || '',
+      tag: channel !== 'news' ? (CHANNEL_TAGS[channel]?.includes(p.tag) ? p.tag : CHANNEL_TAGS[channel]?.[0] || '') : NEWS_TAGS.includes(p.tag) ? p.tag : guessNewsTag(src.title),
+      say: String(p.say || '').slice(0, 50),
+      light: p.light !== false,
+    });
+    if (out.length >= 12) break;
+  }
+  return out.length ? out : null;
+}
+
+// ===== 每日新闻快照（news_daily 表，首次用到时自动建表，不需要单独跑迁移）=====
+async function ensureNewsTable(env) {
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS news_daily (
+    date TEXT PRIMARY KEY, items TEXT NOT NULL, tip TEXT, created_at INTEGER NOT NULL)`).run();
+}
+async function saveNewsSnapshot(env, date, items, tip) {
+  await ensureNewsTable(env);
+  // 同一天只存第一份（INSERT OR IGNORE），避免每 30 分钟覆盖一次
+  await env.DB.prepare('INSERT OR IGNORE INTO news_daily (date, items, tip, created_at) VALUES (?, ?, ?, ?)')
+    .bind(date, JSON.stringify(items.map((n) => ({ title: n.title, tag: n.tag || '', link: n.link || '', image: n.image || '' }))), tip || '', Date.now()).run();
+}
+// GET /api/news/days?dates=2025-11-25,2024-11-25 —— On This Day 用：那几天的新闻快照
+async function handleNewsDays(request, env) {
+  const user = await authUser(request, jwtSecrets(env));
+  if (!user) return json({ error: 'unauthorized' }, 401);
+  const dates = String(new URL(request.url).searchParams.get('dates') || '')
+    .split(',').map((s) => s.trim()).filter((s) => /^\d{4}-\d{2}-\d{2}$/.test(s)).slice(0, 10);
+  if (!dates.length) return json({ days: {} });
+  try {
+    await ensureNewsTable(env);
+    const rows = await env.DB.prepare(`SELECT date, items, tip FROM news_daily WHERE date IN (${dates.map(() => '?').join(',')})`).bind(...dates).all();
+    const days = {};
+    for (const r of rows.results || []) {
+      let items = []; try { items = JSON.parse(r.items) || []; } catch {}
+      days[r.date] = { items, tip: r.tip || '' };
+    }
+    return json({ days });
+  } catch (e) {
+    console.error('[news/days] 失败:', e.message);
+    return json({ days: {} });
+  }
+}
+
 // ===== GET /api/news — 「今天」页的新闻标题（用户自己开启，默认关闭）=====
 // 新闻源由部署者配置：Worker 环境变量 NEWS_RSS_URL（一个 RSS/Atom 地址）
 // 没配置时返回 enabled:false，前端显示"暂未开放"；结果用 Cache API 缓存 30 分钟
+// ===== 新闻来源适配器 =====
+// 每种来源只负责「拉取 + 解析成统一格式」：{ title, link, summary, source }
+// 后面的小麦挑选 / 打标签 / 缓存 / 每日快照对所有来源只写一份
+// 配置（wrangler.toml [vars]）：
+//   NEWS_SOURCES = "https://60s.xxx/v2/60s, https://rsshub.xxx/xinhua/..."   多个来源逗号分隔，合并去重
+//   兼容旧变量：NEWS_60S_URL / NEWS_RSS_URL
+// 类型自动识别：返回 JSON 且有 data.news → 60s；XML 有 <item>/<entry> → RSS/Atom
+// 服务绑定：只有来源域名和 60s Worker 一致（含 "60s"）且配了 NEWS_60S 绑定时才走绑定（绕过同账号 workers.dev 1042 拦截）
+// 频道：news 新闻 / article 好文 / science 科普 / psy 心理 / quote 一句话（quote 用本地句库，不依赖外部）
+// 每个频道一组来源：NEWS_SOURCES（新闻）、NEWS_SOURCES_ARTICLE（好文）、NEWS_SOURCES_SCIENCE（科普）、NEWS_SOURCES_PSY（心理）
+const NEWS_CHANNELS = ['news', 'article', 'science', 'nature', 'culture', 'psy', 'quote'];
+function newsSourceList(env, channel = 'news') {
+  const raw = channel === 'article' ? String(env.NEWS_SOURCES_ARTICLE || '')
+    : channel === 'science' ? String(env.NEWS_SOURCES_SCIENCE || '')
+    : channel === 'nature' ? String(env.NEWS_SOURCES_NATURE || '')
+    : channel === 'culture' ? String(env.NEWS_SOURCES_CULTURE || '')
+    : channel === 'psy' ? String(env.NEWS_SOURCES_PSY || '')
+    : String(env.NEWS_SOURCES || [env.NEWS_60S_URL, env.NEWS_RSS_URL].filter(Boolean).join(','));
+  return raw.split(/[,\n]/).map((s) => s.trim()).filter((s) => /^https?:\/\//.test(s)).slice(0, 5);
+}
+// 哪些频道有内容（前端只显示这些标签）
+// quote（本地句库 + 一言）和 psy（本地心理小练习兜底）没配来源也能用
+function newsChannelsAvailable(env) {
+  return NEWS_CHANNELS.filter((c) => c === 'quote' || c === 'psy' || newsSourceList(env, c).length > 0);
+}
+// 正文里第一张图（列表缩略图 / 详情大图用）
+function newsFirstImage(text) {
+  const m = String(text || '').match(/\[\[img:(https?:\/\/[^\]\s]+)\]\]/);
+  return m ? m[1] : '';
+}
+// 给 AI 用的纯文字（去掉图片占位）
+function newsPlain(text) {
+  return String(text || '').replace(/\[\[img:[^\]]*\]\]/g, '').replace(/\n{2,}/g, '\n').trim();
+}
+function newsDecode(t) {
+  return String(t || '')
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    // 有的 RSS（如少数派）把 HTML 转义成 &lt;a href=...&gt; 放进 description：先还原成标签，下面再统一去掉
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;(?=[a-z#]+;)/g, '&')
+    .replace(/<(script|style)[\s\S]*?<\/\1>/gi, '')
+    // 保留段落：</p> <br> </div> 换成换行，详情里能按段显示
+    // 图片：保留成单独一行的 [[img:URL]] 占位，详情里按原位置显示（只要 http(s) 链接，过滤 1x1 统计像素 / 表情小图）
+    .replace(/<img\b[^>]*?\s(?:data-src|data-original|src)\s*=\s*["']([^"']+)["'][^>]*>/gi, (all, u) =>
+      /^https?:\/\//.test(u) && !/(1x1|pixel|spacer|emoji|icon|avatar|\.gif(\?|$))/i.test(u) && !/width=["']?[1-9]["'\s>]/i.test(all) ? `\n[[img:${u}]]\n` : ' ')
+    .replace(/<\s*br\s*\/?>/gi, '\n').replace(/<\/\s*(p|div|h\d|li|figure)\s*>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+    .replace(/&ldquo;|&rdquo;/g, '"').replace(/&mdash;/g, '—').replace(/&hellip;/g, '…')
+    .replace(/[ \t\u3000]+/g, ' ')
+    .replace(/ *\n[\s]*/g, '\n')
+    .trim();
+}
+const NEWS_ADAPTERS = {
+  // 60s：{ data: { date, news: [{title, link}] | string[], tip, api_updated } }
+  '60s'(raw) {
+    let j = null; try { j = JSON.parse(raw); } catch { return null; }
+    const d = j?.data ?? j ?? {};
+    if (!Array.isArray(d.news)) return null;
+    const items = d.news.map((n) => typeof n === 'string' ? { title: n, link: '' } : { title: n?.title || '', link: n?.link || '' })
+      .map((n) => ({
+        title: String(n.title).replace(/^\d+[、.．]\s*/, '').replace(/[；;。]$/, '').slice(0, 120),
+        link: /^https?:\/\//.test(n.link) ? n.link : '',
+        summary: '',
+        source: '60s 读懂世界',
+      }));
+    return {
+      items,
+      tip: String(d.tip || ''),
+      date: /^\d{4}-\d{2}-\d{2}$/.test(String(d.date || '')) ? d.date : '',
+      updated: String(d.api_updated || d.updated || '').slice(0, 19),
+    };
+  },
+  // JSON Feed（RSSHub 加 ?format=json 时返回这个）：{ title, items: [{ title, url, content_html, summary, date_published, tags }] }
+  jsonfeed(raw) {
+    let j = null; try { j = JSON.parse(raw); } catch { return null; }
+    if (!Array.isArray(j?.items) || !/jsonfeed/i.test(String(j.version || '')) && !j.items.some((x) => x?.url || x?.content_html)) return null;
+    const channel = String(j.title || '').slice(0, 30);
+    let latest = 0;
+    const items = j.items.slice(0, 30).map((n) => {
+      const ts = Date.parse(n?.date_published || n?.date_modified || '');
+      if (ts > latest) latest = ts;
+      return {
+        published: ts > 0 ? ts : 0,
+        title: newsDecode(n?.title || '').slice(0, 120),
+        link: /^https?:\/\//.test(n?.url || '') ? n.url : '',
+        // 正文：优先 content_html（RSSHub 给的更完整），最多 1500 字，详情里完整显示 + 标明来源
+        summary: newsDecode(n?.content_html || n?.content_text || n?.summary || '').slice(0, 2500),
+        image: (/^https?:\/\//.test(n?.image || '') ? n.image : /^https?:\/\//.test(n?.banner_image || '') ? n.banner_image : '')
+          || newsFirstImage(newsDecode(n?.content_html || '')),
+        source: channel,
+        // 来源自带分类（如澎湃的 tags），给小麦打标签时参考
+        srcTags: Array.isArray(n?.tags) ? n.tags.slice(0, 3).map(String) : [],
+      };
+    }).filter((n) => n.title);
+    const d = latest ? new Date(latest + 8 * 3600_000) : null;   // 按北京时间算日期
+    return { items, tip: '', date: d ? d.toISOString().slice(0, 10) : '', updated: d ? d.toISOString().slice(0, 19).replace('T', ' ') : '' };
+  },
+  // RSS 2.0 / Atom（RSSHub、官方媒体 RSS 都是这个）
+  rss(raw) {
+    if (!/<(rss|feed|channel)[\s>]/i.test(raw)) return null;
+    const channel = newsDecode((raw.match(/<channel[\s\S]*?<title[^>]*>([\s\S]*?)<\/title>/i) || raw.match(/<feed[\s\S]*?<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1]).slice(0, 30);
+    const items = [];
+    const re = /<(item|entry)[\s>][\s\S]*?<\/\1>/g;
+    let m, latest = 0;
+    while ((m = re.exec(raw)) && items.length < 30) {
+      const b = m[0];
+      const title = newsDecode((b.match(/<title[^>]*>([\s\S]*?)<\/title>/) || [])[1]);
+      let link = newsDecode((b.match(/<link[^>]*>([\s\S]*?)<\/link>/) || [])[1]);
+      if (!link) link = (b.match(/<link[^>]*href="([^"]+)"/) || [])[1] || '';
+      // 摘要：description / summary / content:encoded / content，去掉 HTML 只留文字
+      const desc = newsDecode((b.match(/<(description|summary|content:encoded|content)[^>]*>([\s\S]*?)<\/\1>/) || [])[2]);
+      const ts = Date.parse(newsDecode((b.match(/<(pubDate|published|updated|dc:date)[^>]*>([\s\S]*?)<\/\1>/) || [])[2]));
+      if (ts > latest) latest = ts;
+      // 配图：enclosure(image/*) / media:content / media:thumbnail，没有就用正文第一张
+      const enc = (b.match(/<enclosure[^>]*url="([^"]+)"[^>]*type="image[^"]*"/i) || b.match(/<enclosure[^>]*type="image[^"]*"[^>]*url="([^"]+)"/i) || [])[1]
+        || (b.match(/<media:(?:content|thumbnail)[^>]*url="([^"]+)"/i) || [])[1] || '';
+      const image = (/^https?:\/\//.test(enc) ? enc : '') || newsFirstImage(desc);
+      if (title) items.push({ published: ts > 0 ? ts : 0, title: newsPlain(title).replace(/\s+/g, ' ').slice(0, 120), link: /^https?:\/\//.test(link) ? link : '', summary: desc.slice(0, 2500), image, source: channel });
+    }
+    const d = latest ? new Date(latest + 8 * 3600_000) : null;   // 按北京时间算日期
+    return { items, tip: '', date: d ? d.toISOString().slice(0, 10) : '', updated: d ? d.toISOString().slice(0, 19).replace('T', ' ') : '' };
+  },
+};
+async function fetchNewsSource(env, url) {
+  const init = { headers: { 'User-Agent': 'MyDiary/1.0', 'Accept': 'application/json, application/rss+xml, application/atom+xml, application/xml, text/xml, */*' }, cf: { cacheTtl: 1800 } };
+  // 同账号下的 Worker（60s / 自建 RSSHub）要走服务绑定，否则 workers.dev 互相请求会被 1042 拦截
+  const host = new URL(url).hostname;
+  const binding = /60s/i.test(host) ? env.NEWS_60S : /rsshub/i.test(host) ? env.NEWS_RSSHUB : null;
+  const res = binding?.fetch ? await binding.fetch(new Request(url, init)) : await fetch(url, init);
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  const raw = (await res.text()).slice(0, 500000);
+  for (const [name, parse] of Object.entries(NEWS_ADAPTERS)) {
+    const r = parse(raw);
+    if (r?.items?.length) return { ...r, type: name };
+  }
+  throw new Error('格式不认识（既不是 60s JSON 也不是 RSS/Atom）');
+}
+
+// ===== POST /api/news/detail — 今日看点详情：小麦根据来源自带的摘要提炼要点（不抓原文网页，不编造）=====
+// body: { title, summary, link, source }；要点按「标题+摘要」缓存 1 天，所有用户共用
+// 「和你有什么关系」带上这个用户的兴趣，单独生成（短、便宜），不缓存
+// 宽松解析模型输出：去掉 <think>、```json 代码块，找第一个 {...}；失败返回 null
+function parseLLMJson(raw) {
+  const txt = String(raw || '').replace(/<think>[\s\S]*?<\/think>/g, '').replace(/```(?:json)?/gi, '');
+  const m = txt.match(/\{[\s\S]*\}/);
+  if (!m) return null;
+  try { return JSON.parse(m[0]); } catch {}
+  // 截断的 JSON：去掉最后一个不完整的字段再补 }
+  try { return JSON.parse(m[0].replace(/,\s*"[^"]*"?\s*:?\s*"?[^"]*$/, '') + '}'); } catch { return null; }
+}
+
+async function handleNewsDetail(request, env, _JWT_SECRET, _params, ctx) {
+  const user = await authUser(request, jwtSecrets(env));
+  if (!user) return json({ error: 'unauthorized' }, 401);
+  let body; try { body = await request.json(); } catch { return json({ error: 'invalid json' }, 400); }
+  const title = String(body?.title || '').slice(0, 160);
+  const summary = newsPlain(body?.summary || '').slice(0, 1200);
+  if (!title) return json({ error: 'title required' }, 400);
+
+  // 一次调用同时出「要点 + 和你有什么关系 + 写作小问题」（原来两次调用，第二次常因限流 / 并发失败）
+  // 要点按内容缓存 1 天（所有人共用）；relate / question 按「用户 + 内容」缓存 1 天
+  const cache = caches.default;
+  const contentKey = encodeURIComponent((title + '|' + summary.slice(0, 200)).slice(0, 400));
+  const pKey = new Request('https://cache.mydiary.internal/news-detail-v2?k=' + contentKey);
+  const rKey = new Request('https://cache.mydiary.internal/news-relate-v1?u=' + encodeURIComponent(user.uid) + '&k=' + contentKey);
+  const [pHit, rHit] = await Promise.all([cache.match(pKey), cache.match(rKey)]);
+  let points = pHit ? ((await pHit.json().catch(() => ({})))?.points || []) : null;
+  let rel = rHit ? await rHit.json().catch(() => null) : null;
+  const needPoints = points === null && summary.length >= 40;
+  if (points === null) points = [];
+  if (!needPoints && rel) return json({ points, relate: rel.relate || '', question: rel.question || '' });
+
+  let who = '';
+  try {
+    const u = await env.DB.prepare('SELECT identity, interests FROM users WHERE id = ?').bind(user.uid).first();
+    who = [u?.identity, u?.interests].filter(Boolean).join('；').slice(0, 120);
+  } catch {}
+
+  const sys = '你是日记 App 里的小伙伴"小麦"，语气温暖、口语化。根据给你的标题和摘要输出 JSON：'
+    + (needPoints ? 'points（3 条要点，每条 30 字以内，按重要程度排序；只写摘要里明确写了的事实，不推测、不补充摘要里没有的数字和细节；信息不够就少写），' : '')
+    + 'relate（这件事和这个用户的日常生活可能有什么关系，或一个实用的小提醒，40 字以内，不说教；用户没填资料就按普通人的角度），'
+    + 'question（一个能引出用户自己经历或想法的写日记小问题，25 字以内）。'
+    + '只输出 JSON，不要其他文字：' + (needPoints ? '{"points":["...","..."],"relate":"...","question":"..."}' : '{"relate":"...","question":"..."}');
+  const msgs = [
+    { role: 'system', content: sys },
+    { role: 'user', content: `用户：${who || '没有填写资料'}\n标题：${title}${summary ? '\n摘要：' + summary : ''}` },
+  ];
+  const trace = [];
+  let raw1 = await callLLM(env, msgs, 900);
+  trace.push(...LAST_LLM_TRACE, raw1 ? '输出前 80 字: ' + String(raw1).slice(0, 80) : '输出为空');
+  let j = parseLLMJson(raw1);
+  if (!j) {
+    console.warn('[news/detail] 第一次输出解析失败，重试一次');
+    const raw2 = await callLLM(env, msgs, 900);
+    trace.push('重试: ' + LAST_LLM_TRACE.join(' / '), raw2 ? '重试输出前 80 字: ' + String(raw2).slice(0, 80) : '重试输出为空');
+    j = parseLLMJson(raw2);
+  }
+  if (!j) console.warn('[news/detail] 两次都没拿到有效 JSON');
+
+  if (needPoints) {
+    points = (Array.isArray(j?.points) ? j.points : []).map((p) => String(p).slice(0, 60)).filter(Boolean).slice(0, 3);
+    if (points.length) ctx?.waitUntil?.(cache.put(pKey, new Response(JSON.stringify({ points }), { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'max-age=86400' } })));
+  }
+  const relate = rel?.relate || String(j?.relate || '').slice(0, 80);
+  const question = rel?.question || String(j?.question || '').slice(0, 50);
+  if (!rel && (relate || question)) ctx?.waitUntil?.(cache.put(rKey, new Response(JSON.stringify({ relate, question }), { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'max-age=86400' } })));
+  // 都没生成出来时，把诊断信息带回去（F12 里能看到原因）
+  return json({ points, relate, question, ...(!points.length && !relate ? { _debug: trace } : {}) });
+}
+
+// 频道自己的分类（前端按这个显示小标签）
+const CHANNEL_TAGS = {
+  article: ['生活', '人物', '随笔', '读书', '旅行', '美食', '成长'],
+  science: ['自然', '宇宙', '生命', '人体', '科技', '历史', '冷知识'],
+  nature: ['风景', '动物', '人文', '海洋', '天空'],
+  culture: ['新书', '电影', '动画', '展览'],
+  psy: ['情绪', '关系', '自我', '睡眠', '压力', '亲子', '习惯'],
+};
+function newsChannelPrompt(channel) {
+  const tags = (CHANNEL_TAGS[channel] || []).join('/');
+  if (channel === 'psy') {
+    return '你是日记 App 里的小伙伴"小麦"，语气温暖、不说教。从给你的心理学 / 自我成长内容里挑 12 条（不足就全挑），按对普通人有帮助的程度排序；'
+      + '优先：情绪调节、亲密关系、自我接纳、压力和睡眠、好习惯；避开药物、诊断、自杀自伤等需要专业介入的话题，避开标题党和贩卖焦虑的内容。英文内容的 title 保留英文原文（不要翻译），say 用中文。'
+      + '每条输出：i（原序号）、tag（只能是 ' + tags + ' 之一）、title（中文标题，15~35 字，说清楚讲的是什么，不要标题党）、say（小麦的一句话，30 字以内，给一个今天就能试的小方法，可带 1 个 emoji）、light（true=轻松，false=偏沉重）。'
+      + '只输出 JSON：{"picks":[{"i":0,"tag":"情绪","title":"...","say":"...","light":true}]}';
+  }
+  if (channel === 'nature') {
+    return '你是日记 App 里的小伙伴"小麦"，温柔、有画面感。下面是每日一图（风景 / 动物 / 人文摄影）。全部保留，按画面让人放松的程度排序（不足 12 条就全挑），避开灾难和伤亡。'
+      + '每条输出：i（原序号）、tag（只能是 ' + tags + ' 之一）、title（英文标题保留英文原文，中文照用；15~40 字以内）、say（小麦的一句话，25 字以内，像看到这张照片时的感受，或一个“今天你看到了什么风景”的小问题，可带 1 个 emoji）、light（true/false）。'
+      + '只输出 JSON：{"picks":[{"i":0,"tag":"风景","title":"...","say":"...","light":true}]}';
+  }
+  if (channel === 'culture') {
+    return '你是日记 App 里的小伙伴"小麦"，像一个爱看书看电影的朋友。下面是新书、即将上映的电影、新番动画。挑 12 条（不足就全挑），优先口碑好、适合周末、能引出读后感 / 观后感的；尽量书、电影、动画都有。'
+      + '每条输出：i（原序号）、tag（只能是 ' + tags + ' 之一）、title（作品名 + 一句话说明，比如“《XX》：讲……的故事”，20~40 字）、say（小麦的一句话，30 字以内，比如“适合一个人的周末午后”或一个想写的问题，可带 1 个 emoji）、light（true/false）。'
+      + '只输出 JSON：{"picks":[{"i":0,"tag":"新书","title":"...","say":"...","light":true}]}';
+  }
+  if (channel === 'science') {
+    return '你是日记 App 里的小伙伴"小麦"，好奇、口语化。从给你的科普内容里挑 12 篇（不足就全挑），按有趣又涨知识的程度排序；'
+      + '优先：日常生活里能用上的科学、自然和宇宙的奇妙、人体小知识、冷知识；避开医疗建议、伪科学、灾难伤亡。英文内容的 title 保留英文原文（不要翻译），say 用中文。'
+      + '每条输出：i（原序号）、tag（只能是 ' + tags + ' 之一）、title（中文标题，15~35 字，说清楚讲的是什么，不要标题党）、say（小麦的一句话，30 字以内，用“原来……”或一个好玩的问题点出最有意思的地方，可带 1 个 emoji）、light（true=轻松，false=偏沉重）。'
+      + '只输出 JSON：{"picks":[{"i":0,"tag":"冷知识","title":"...","say":"...","light":true}]}';
+  }
+  return '你是日记 App 里的小伙伴"小麦"，语气温暖、口语化。从给你的文章里挑 12 篇（不足就全挑），按值得一读的程度排序；'
+    + '优先：生活方式、人物故事、随笔、读书、旅行、美食、个人成长这类读完会让人想写点什么的；避开纯广告、产品测评、新闻快讯、技术教程。英文内容的 title 保留英文原文（不要翻译），say 用中文。'
+    + '每条输出：i（原序号）、tag（只能是 ' + tags + ' 之一）、title（中文标题，15~35 字，保留原标题的味道）、say（小麦的一句话，30 字以内，说说这篇打动人的地方或读完可以想想的问题，可带 1 个 emoji）、light（true=轻松，false=偏沉重）。'
+    + '只输出 JSON：{"picks":[{"i":0,"tag":"生活","title":"...","say":"...","light":true}]}';
+}
+
+// 🌙 一句话：本地句库（诗词 / 名言），按日期轮换，不依赖外部接口，永远可用
+const DAILY_QUOTES = [
+  { text: '人生如逆旅，我亦是行人。', from: '苏轼《临江仙·送钱穆父》' },
+  { text: '行到水穷处，坐看云起时。', from: '王维《终南别业》' },
+  { text: '竹杖芒鞋轻胜马，谁怕？一蓑烟雨任平生。', from: '苏轼《定风波》' },
+  { text: '晚来天欲雪，能饮一杯无？', from: '白居易《问刘十九》' },
+  { text: '此心安处是吾乡。', from: '苏轼《定风波·南海归赠王定国侍人寓娘》' },
+  { text: '莫听穿林打叶声，何妨吟啸且徐行。', from: '苏轼《定风波》' },
+  { text: '春有百花秋有月，夏有凉风冬有雪。若无闲事挂心头，便是人间好时节。', from: '无门慧开' },
+  { text: '山中何事？松花酿酒，春水煎茶。', from: '张可久《人月圆·山中书事》' },
+  { text: '长风破浪会有时，直挂云帆济沧海。', from: '李白《行路难》' },
+  { text: '海内存知己，天涯若比邻。', from: '王勃《送杜少府之任蜀州》' },
+  { text: '纸上得来终觉浅，绝知此事要躬行。', from: '陆游《冬夜读书示子聿》' },
+  { text: '小楼一夜听春雨，深巷明朝卖杏花。', from: '陆游《临安春雨初霁》' },
+  { text: '绿蚁新醅酒，红泥小火炉。', from: '白居易《问刘十九》' },
+  { text: '人间有味是清欢。', from: '苏轼《浣溪沙》' },
+  { text: '且将新火试新茶，诗酒趁年华。', from: '苏轼《望江南·超然台作》' },
+  { text: '一生大笑能几回，斗酒相逢须醉倒。', from: '岑参《凉州馆中与诸判官夜集》' },
+  { text: '醉后不知天在水，满船清梦压星河。', from: '唐珙《题龙阳县青草湖》' },
+  { text: '不乱于心，不困于情，不畏将来，不念过往。', from: '丰子恺（常被引用）' },
+  { text: '你要做一个不动声色的大人了。', from: '村上春树（常被引用）' },
+  { text: '世界上只有一种英雄主义，就是看清生活的真相之后依然热爱生活。', from: '罗曼·罗兰（常被引用）' },
+  { text: '慢慢来，比较快。', from: '俗语' },
+  { text: '今天的你，已经比昨天多走了一步。', from: '小麦' },
+  { text: '日子是过以后，不是过以前。', from: '电影《驴得水》' },
+  { text: '生活不是我们活过的日子，而是我们记住的日子。', from: '加西亚·马尔克斯' },
+];
+// 🌙 一句话的背景：每日壁纸（60s 的 /v2/bing，取不到就返回空，前端用渐变背景）
+async function dailyWallpaper(env, dateStr, ctx) {
+  const base = newsSourceList(env, 'news').find((u) => /60s/i.test(new URL(u).hostname));
+  if (!base) return '';
+  const cache = caches.default;
+  const key = new Request('https://cache.mydiary.internal/wallpaper-v1?d=' + dateStr);
+  const hit = await cache.match(key);
+  if (hit) return (await hit.json().catch(() => ({})))?.url || '';
+  try {
+    const u = new URL(base); u.pathname = '/v2/bing'; u.search = '';
+    const init = { headers: { 'User-Agent': 'MyDiary/1.0', Accept: 'application/json' } };
+    const res = env.NEWS_60S?.fetch ? await env.NEWS_60S.fetch(new Request(u.toString(), init)) : await fetch(u.toString(), init);
+    const j = res.ok ? await res.json().catch(() => null) : null;
+    const url = [j?.data?.cover, j?.data?.cover_4k, j?.data?.url, j?.cover].find((x) => /^https?:\/\//.test(String(x || ''))) || '';
+    ctx?.waitUntil?.(cache.put(key, new Response(JSON.stringify({ url }), { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'max-age=' + (url ? 86400 : 3600) } })));
+    return url;
+  } catch { return ''; }
+}
+
+function dailyQuoteItems(dateStr) {
+  return dailyQuoteLocal(dateStr);
+}
+// 一言（hitokoto.cn，c=i 诗词 / c=d 文学）：免费、无 token；每天缓存一份，失败就只用本地句库
+async function dailyQuoteWithHitokoto(dateStr, ctx) {
+  const local = dailyQuoteLocal(dateStr);
+  const cache = caches.default;
+  const key = new Request('https://cache.mydiary.internal/hitokoto-v1?d=' + dateStr);
+  const hit = await cache.match(key);
+  let remote = hit ? await hit.json().catch(() => null) : null;
+  if (!Array.isArray(remote)) {
+    const calls = Array.from({ length: 6 }, (_, k) => fetch('https://v1.hitokoto.cn/?c=i&c=d&encode=json&_=' + dateStr + k, { headers: { 'User-Agent': 'MyDiary/1.0' } })
+      .then((r) => (r.ok ? r.json() : null)).catch(() => null));
+    remote = (await Promise.all(calls)).filter((j) => j?.hitokoto).map((j) => ({
+      title: String(j.hitokoto).slice(0, 120), full: String(j.hitokoto).slice(0, 200), link: '', summary: '',
+      source: j.from_who ? `${j.from_who}${j.from ? '《' + j.from + '》' : ''}` : (j.from || '一言'),
+      tag: '一句话', say: '', light: true,
+    }));
+    if (remote.length) ctx?.waitUntil?.(cache.put(key, new Response(JSON.stringify(remote), { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'max-age=86400' } })));
+  }
+  // 一言和本地句库交错，去重
+  const out = [], seen = new Set();
+  for (let k = 0; k < 12 && out.length < 12; k++) for (const q of [remote[k], local[k]]) {
+    if (q && !seen.has(q.title) && out.length < 12) { seen.add(q.title); out.push(q); }
+  }
+  return out;
+}
+
+// 🧠 心理小练习（本地内容，中文心理科普基本没有稳定 RSS）：按日期轮换；配了 NEWS_SOURCES_PSY 时排在来源内容后面
+const PSY_CARDS = [
+  { tag: '情绪', title: '给情绪起个名字：说出“我现在有点焦虑”，情绪就会松一点', say: '今晚试试用一个词描述今天最强烈的感受 💗', summary: '心理学里叫“情绪标记”。研究发现，把感受用语言说出来，比如“我现在很烦”“我有点失落”，往往能让情绪平静一些。不需要分析原因，也不需要立刻解决，只是承认它在那里。\n写日记本身就是一种情绪标记：把模糊的不舒服变成具体的词，往往就没那么重了。' },
+  { tag: '习惯', title: '三件好事练习：每天睡前写下 3 件小小的好事', say: '今天就从“午饭很好吃”这种小事开始写 ✨', summary: '积极心理学里常用的练习：每晚写下当天 3 件顺利或让你开心的事，再简单写一句为什么会发生。坚持一段时间，很多人会发现自己更容易注意到生活里的好事。\n重点不是事情有多大，而是练习“看见”。一杯热咖啡、一句问候都算。' },
+  { tag: '压力', title: '压力大的时候，先做几次慢呼吸：吸气 4 秒、呼气 6 秒', say: '现在就可以试一下，呼气比吸气长一点 🎈', summary: '把呼气拉长，常被用来帮助身体放松下来。做法很简单：用鼻子吸气数到 4，再慢慢呼气数到 6，重复 3～5 次。\n它不能解决让你有压力的事，但能让你在处理之前先稳住自己。' },
+  { tag: '自我', title: '用对朋友说话的语气，对自己说一句话', say: '如果好朋友遇到你今天的事，你会怎么安慰 TA？🪞', summary: '心理学里把这叫“自我关怀”：不顺的时候，像对待好朋友那样对待自己，而不是一味批评。相关研究认为，自我关怀并不会让人懈怠，反而更容易从挫折里恢复。\n下次想骂自己“怎么这么笨”时，可以换成“这件事确实难，你已经尽力了”。' },
+  { tag: '睡眠', title: '睡不着的时候，把脑子里转的事写下来', say: '睡前花 5 分钟，把明天要做的事列个清单 😴', summary: '有研究发现，睡前花几分钟写下第二天的待办，有助于更快入睡。一种解释是：写下来之后，大脑就不用一直提醒自己“别忘了”。\n躺下后思绪停不下来，可以起来把想到的事写在纸上，告诉自己“明天再处理”。' },
+  { tag: '关系', title: '一段关系里很有用的一句话：“你刚才的意思是……对吗？”', say: '今天和家人聊天时，试着复述一次对方的话 🤝', summary: '很多争吵不是因为观点不同，而是觉得“对方没听懂我”。复述对方的意思，能让对方感到被理解，冲突也更容易缓和。\n这在心理咨询里叫“积极倾听”，在日常关系里同样好用。' },
+  { tag: '情绪', title: '难过的时候，允许自己难过一会儿', say: '不用急着好起来，写下来陪自己一会儿 🌧️', summary: '刻意压抑情绪，往往会让它更持久。允许自己难过、给情绪一点时间，反而更容易走出来。\n如果低落持续很久、影响到睡眠和日常生活，记得找身边信任的人或专业的心理咨询师聊聊。' },
+  { tag: '习惯', title: '想养成新习惯？把它挂在一个已有的习惯后面', say: '比如“刷完牙，就写一句日记” ⏰', summary: '行为科学里叫“习惯叠加”：用“做完 A 就做 B”的方式，把新习惯挂在刷牙、倒咖啡这类每天都会做的事后面。新习惯越小越好，小到不需要意志力也能开始。\n写日记也一样，一句话就算完成。' },
+  { tag: '自我', title: '回顾一下：一年前的你，在担心什么？', say: '翻翻以前的日记，看看那些担心后来怎么样了 🌱', summary: '很多让我们焦虑的事，回头看并没有想象中那么糟。人们常常高估坏事的长期影响，低估自己的适应能力。\n这也是写日记的好处：它让你看到，过去的你是怎么一步步走过来的。' },
+  { tag: '压力', title: '把“我必须”换成“我选择”，感受会不一样', say: '把今天的一件“必须”换个说法试试 🎈', summary: '“我必须加班”和“我选择今晚把这件事做完，因为……”说的是同一件事，后者会让人多一点掌控感，而掌控感常被认为能缓解压力。\n有些事确实是被迫的；即便如此，找到其中自己能决定的部分，也会好受一点。' },
+  { tag: '亲子', title: '和孩子聊天，试试问“今天最好玩的事是什么？”', say: '比“今天过得怎么样”更容易打开话匣子 🧸', summary: '笼统的问题常常只能得到“还好”。具体又积极的问题，比如“今天最好玩的事是什么”“有没有谁让你笑了”，更容易让孩子愿意分享。\n对大人也一样。' },
+  { tag: '关系', title: '感谢一个人时，说清楚“谢谢你做了什么”', say: '今天给一个人发一条具体的感谢吧 💌', summary: '具体的感谢，比如“谢谢你昨天帮我带饭，那天我真的太累了”，比一句“谢谢”更能让对方感到被看见。人们也常常低估自己的感谢对别人有多大意义。\n可以先在日记里写下想感谢的人和原因。' },
+];
+function psyLocalItems(dateStr) {
+  let h = 0; for (const c of dateStr) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  const n = PSY_CARDS.length, out = [];
+  for (let k = 0; k < n; k++) {
+    const c = PSY_CARDS[(h + k) % n];
+    out.push({ title: c.title, full: c.title, link: '', summary: c.summary, source: '小麦的心理小练习', tag: c.tag, say: c.say, light: true });
+  }
+  return out;
+}
+
+function dailyQuoteLocal(dateStr) {
+  let h = 0; for (const c of dateStr) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  const out = [];
+  for (let k = 0; k < 12; k++) {
+    const q = DAILY_QUOTES[(h + k * 7) % DAILY_QUOTES.length];
+    if (!out.some((o) => o.title === q.text)) out.push({ title: q.text, full: q.text, link: '', summary: '', source: q.from, tag: '一句话', say: '', light: true });
+  }
+  return out;
+}
+
+// ===== 今日看点内容池（news_items 表，首次用到自动建表）=====
+// 每次刷新只把「没见过的」条目交给小麦，追加进池子，不覆盖；用户能翻到最近 7 天
+// 长期保留「目录」：标题 / 链接 / 来源 / 分类 / 小麦点评 / 统计；正文和图片链接 7 天后清掉（版权考虑）
+const NEWS_POOL_DAYS = 7;
+let NEWS_POOL_READY = false;
+async function ensureNewsPool(env) {
+  if (NEWS_POOL_READY) return;
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS news_items (
+    id TEXT PRIMARY KEY, channel TEXT NOT NULL, day TEXT NOT NULL, first_seen INTEGER NOT NULL,
+    title TEXT NOT NULL, full TEXT, link TEXT, source TEXT, tag TEXT, say TEXT, light INTEGER DEFAULT 1,
+    image TEXT, summary TEXT,
+    opens INTEGER DEFAULT 0, collects INTEGER DEFAULT 0, writes INTEGER DEFAULT 0)`).run();
+  // 来源的发布时间（毫秒）：后加的列，旧表补上（已有就会报错，忽略）
+  try { await env.DB.prepare('ALTER TABLE news_items ADD COLUMN pub_ts INTEGER').run(); } catch {}
+  await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_news_items_ch_day ON news_items(channel, day, first_seen)').run();
+  NEWS_POOL_READY = true;
+}
+function newsKey(channel, title) {
+  const k = String(title || '').replace(/[\s\p{P}]/gu, '').slice(0, 20);
+  let h = 2166136261;
+  for (const c of k) { h ^= c.codePointAt(0); h = Math.imul(h, 16777619) >>> 0; }
+  return channel + ':' + h.toString(36);
+}
+function bjDay(ts = Date.now(), offsetDays = 0) {
+  return new Date(ts + 8 * 3600_000 - offsetDays * 86400_000).toISOString().slice(0, 10);
+}
+function poolRowToItem(r, since) {
+  return {
+    id: r.id, title: r.title, full: r.full || r.title, link: r.link || '', source: r.source || '',
+    tag: r.tag || '', say: r.say || '', light: r.light !== 0, image: r.image || '', summary: r.summary || '',
+    isNew: since ? r.first_seen >= since : false,
+    // 时间：优先来源发布时间，没有就用我们第一次抓到的时间；day 是归到哪一天
+    ts: r.pub_ts || r.first_seen, day: r.day,
+  };
+}
+// 定时任务：正文 / 图片链接超过 7 天清掉，只留目录
+async function purgeNewsPool(env) {
+  try {
+    await ensureNewsPool(env);
+    const cut = bjDay(Date.now(), NEWS_POOL_DAYS);
+    await env.DB.prepare("UPDATE news_items SET summary = NULL, image = NULL WHERE day < ? AND (summary IS NOT NULL OR image IS NOT NULL)").bind(cut).run();
+  } catch (e) { console.warn('[news-pool] purge 失败:', e.message); }
+}
+// POST /api/news/track { id, action: open | collect | write } —— 只记次数，不记是谁
+async function handleNewsTrack(request, env) {
+  const user = await authUser(request, jwtSecrets(env));
+  if (!user) return json({ error: 'unauthorized' }, 401);
+  let b; try { b = await request.json(); } catch { return json({ ok: false }, 400); }
+  const col = { open: 'opens', collect: 'collects', write: 'writes' }[b?.action];
+  if (!col || !b?.id) return json({ ok: false }, 400);
+  try {
+    await ensureNewsPool(env);
+    await env.DB.prepare(`UPDATE news_items SET ${col} = ${col} + 1 WHERE id = ?`).bind(String(b.id).slice(0, 80)).run();
+  } catch {}
+  return json({ ok: true });
+}
+
+// ===== GET /api/xiaomai/activity —「小麦这几天帮你做了什么」=====
+// 汇总最近 N 天（默认 7）小麦做过、用户能感知的事：每类一行，前端按 priority / at 排序，卡片只显示前 4 行
+async function handleXiaomaiActivity(request, env) {
+  const user = await authUser(request, jwtSecrets(env));
+  if (!user) return json({ error: 'unauthorized' }, 401);
+  const uid = user.uid;
+  const days = Math.min(Math.max(parseInt(new URL(request.url).searchParams.get('days') || '7', 10) || 7, 1), 30);
+  const since = Date.now() - days * 86400000;
+  const sinceIso = new Date(since).toISOString().replace('T', ' ').slice(0, 19);
+  const items = [];
+  const q = async (sql, ...b) => { try { return (await env.DB.prepare(sql).bind(...b).all()).results || []; } catch { return []; } };
+  const one = async (sql, ...b) => { try { return await env.DB.prepare(sql).bind(...b).first(); } catch { return null; } };
+  const life = await one('SELECT id FROM wiki_knowledge_bases WHERE user_id=? AND slug=?', uid, LIFE_KB_SLUG);
+  const KIND = { renwu: 'person', didian: 'place', shijian: 'event' };
+
+  // 1. 🧑 新认识了（我的生活里新建的人物 / 地点 / 事件）
+  if (life) {
+    const rows = await q(`SELECT p.id, p.title, p.created_at, c.slug FROM wiki_pages p LEFT JOIN wiki_categories c ON c.id = p.category_id
+      WHERE p.kb_id=? AND p.user_id=? AND (p.is_system=0 OR p.is_system IS NULL) AND p.created_at >= ? ORDER BY p.created_at DESC LIMIT 8`, life.id, uid, since);
+    if (rows.length) items.push({ kind: 'met', priority: 2, at: rows[0].created_at,
+      links: rows.map((r) => ({ id: r.id, title: r.title, kind: KIND[r.slug] || 'other' })) });
+  }
+  // 2. 🔗 发现了联系（我的生活里新建立的关系）
+  if (life) {
+    const rows = await q('SELECT from_title, to_title, relation, created_at FROM wiki_links WHERE kb_id=? AND user_id=? AND created_at >= ? ORDER BY created_at DESC LIMIT 5', life.id, uid, since);
+    const n = (await one('SELECT COUNT(*) AS n FROM wiki_links WHERE kb_id=? AND user_id=? AND created_at >= ?', life.id, uid, since))?.n || 0;
+    if (rows.length) items.push({ kind: 'linked', priority: 3, at: rows[0].created_at, count: n,
+      pairs: rows.slice(0, 3).map((r) => ({ a: r.from_title, b: r.to_title, relation: r.relation || '' })) });
+  }
+  // 3. 📚 整理好了 / ⏳ 正在整理 / 📥 帮你收藏的（自建知识库里的资料）
+  {
+    const done = await q(`SELECT s.kb_id, k.title AS kb_title, COUNT(*) AS n, MAX(s.ingested_at) AS at FROM wiki_sources s JOIN wiki_knowledge_bases k ON k.id = s.kb_id
+      WHERE s.user_id=? AND (k.slug IS NULL OR k.slug != ?) AND s.ingested=1 AND s.ingested_at >= ? GROUP BY s.kb_id ORDER BY at DESC LIMIT 3`, uid, LIFE_KB_SLUG, since);
+    if (done.length) items.push({ kind: 'organized', priority: 2, at: done[0].at, count: done.reduce((a, r) => a + r.n, 0),
+      kbs: done.map((r) => ({ id: r.kb_id, title: r.kb_title, count: r.n })) });
+    const pend = await one(`SELECT COUNT(*) AS n, MIN(s.created_at) AS at FROM wiki_sources s JOIN wiki_knowledge_bases k ON k.id = s.kb_id
+      WHERE s.user_id=? AND s.ingested=0 AND (k.slug IS NULL OR k.slug != ?)`, uid, LIFE_KB_SLUG);
+    if (pend?.n) items.push({ kind: 'pending', priority: 4, at: pend.at, count: pend.n });
+    const col = await q(`SELECT s.kb_id, k.title AS kb_title, COUNT(*) AS n, MAX(s.created_at) AS at FROM wiki_sources s JOIN wiki_knowledge_bases k ON k.id = s.kb_id
+      WHERE s.user_id=? AND (k.slug IS NULL OR k.slug != ?) AND s.created_at >= ? GROUP BY s.kb_id ORDER BY n DESC LIMIT 3`, uid, LIFE_KB_SLUG, since);
+    if (col.length) items.push({ kind: 'collected', priority: 5, at: Math.max(...col.map((r) => r.at)), count: col.reduce((a, r) => a + r.n, 0),
+      kbs: col.map((r) => ({ id: r.kb_id, title: r.kb_title, count: r.n })) });
+  }
+  // 4. 🌱 知识库长大了（自建库这几天新增的页面）
+  {
+    const rows = await q(`SELECT p.kb_id, k.title AS kb_title, COUNT(*) AS n, MAX(p.created_at) AS at FROM wiki_pages p JOIN wiki_knowledge_bases k ON k.id = p.kb_id
+      WHERE p.user_id=? AND (k.slug IS NULL OR k.slug != ?) AND (p.is_system=0 OR p.is_system IS NULL) AND p.created_at >= ? GROUP BY p.kb_id ORDER BY n DESC LIMIT 3`, uid, LIFE_KB_SLUG, since);
+    if (rows.length) items.push({ kind: 'grew', priority: 4, at: Math.max(...rows.map((r) => r.at)), count: rows.reduce((a, r) => a + r.n, 0),
+      kbs: rows.map((r) => ({ id: r.kb_id, title: r.kb_title, count: r.n })) });
+  }
+  // 5. 💡 记住了（小麦从对话里记下的偏好 / 事实，每条都能删）
+  {
+    const rows = await q("SELECT id, type, content, created_at FROM user_memory WHERE user_id=? AND status='active' AND created_at >= ? ORDER BY created_at DESC LIMIT 5", uid, sinceIso);
+    if (rows.length) items.push({ kind: 'remembered', priority: 5, at: Date.parse(String(rows[0].created_at).replace(' ', 'T') + 'Z') || Date.now(),
+      memories: rows.map((r) => ({ id: r.id, type: r.type, content: r.content })) });
+  }
+  // 6. 💬 帮你回忆了（这几天问了几次、翻了几篇日记）
+  {
+    const rows = await q('SELECT msgs, updated_at FROM chat_sessions WHERE user_id=? AND updated_at >= ?', uid, since);
+    let asks = 0; const diaries = new Set(); let at = 0;
+    for (const r of rows) {
+      let msgs = []; try { msgs = JSON.parse(r.msgs || '[]'); } catch {}
+      for (const m of msgs) {
+        if (m?.role === 'user') asks++;
+        for (const s of (m?.role === 'ai' && Array.isArray(m.sources) ? m.sources : [])) if (s?.diary_id) diaries.add(s.diary_id);
+      }
+      at = Math.max(at, r.updated_at || 0);
+    }
+    if (asks) items.push({ kind: 'recalled', priority: 4, at, count: asks, diaries: diaries.size });
+  }
+  // 7. ✍️ 读后写下的（带「看点」标签的日记）
+  {
+    const rows = await q(`SELECT id, title, date, updated_at FROM diaries WHERE user_id=? AND tags LIKE ? AND updated_at >= ? AND (deleted_at IS NULL OR deleted_at='') ORDER BY updated_at DESC LIMIT 5`, uid, '%"看点"%', since);
+    if (rows.length) items.push({ kind: 'wrote', priority: 3, at: rows[0].updated_at, count: rows.length, diary: { id: rows[0].id, title: rows[0].title } });
+  }
+  // 8. 🏅 小小里程碑（篇数 / 天数到整数关口；只在关口这 7 天里出现）
+  {
+    const tot = await one("SELECT COUNT(*) AS n, COUNT(DISTINCT date) AS d, MIN(date) AS first FROM diaries WHERE user_id=? AND (deleted_at IS NULL OR deleted_at='')", uid);
+    const recent = await one("SELECT COUNT(*) AS n, COUNT(DISTINCT date) AS d FROM diaries WHERE user_id=? AND created_at >= ? AND (deleted_at IS NULL OR deleted_at='')", uid, since);
+    const marks = [10, 30, 50, 100, 200, 300, 365, 500, 1000];
+    const hit = (total, gained) => marks.filter((m) => total >= m && total - (gained || 0) < m).pop();
+    const nMark = tot ? hit(tot.n, recent?.n) : null;
+    const dMark = tot ? hit(tot.d, recent?.d) : null;
+    if (nMark) items.push({ kind: 'milestone', priority: 1, at: Date.now(), text: `你写满 ${nMark} 篇日记了` });
+    else if (dMark) items.push({ kind: 'milestone', priority: 1, at: Date.now(), text: `这是你写日记的第 ${dMark} 天` });
+  }
+  // 9. 📰 帮你挑的（今日看点：今天各频道一共挑了多少条）
+  {
+    const today = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+    const r = await one('SELECT COUNT(*) AS n FROM news_items WHERE day = ? AND light >= 0', today);
+    const all = await one('SELECT COUNT(*) AS n FROM news_items WHERE day = ?', today);
+    if (r?.n) items.push({ kind: 'picked', priority: 6, at: Date.now() - 3600_000, count: r.n, scanned: all?.n || r.n });
+  }
+  // 10. 🎙️ 语音变日记 / 🕰️ 连起了过去 / 🧹 帮你整理了（xiaomai_activity 里记下的）
+  {
+    const rows = await q('SELECT kind, data, created_at FROM xiaomai_activity WHERE user_id=? AND created_at >= ? ORDER BY created_at DESC LIMIT 60', uid, since);
+    const by = {};
+    for (const r of rows) { (by[r.kind] = by[r.kind] || []).push({ ...(() => { try { return JSON.parse(r.data || '{}'); } catch { return {}; } })(), at: r.created_at }); }
+    if (by.voice) items.push({ kind: 'voice', priority: 3, at: by.voice[0].at, count: by.voice.length });
+    if (by.recall) items.push({ kind: 'connected', priority: 3, at: by.recall[0].at, count: by.recall.length, ref: { diary_id: by.recall[0].ref_id, date: by.recall[0].ref_date } });
+    const tidy = [...(by.merge || []), ...(by.repair || [])].sort((a, b) => b.at - a.at);
+    if (tidy.length) items.push({ kind: 'tidied', priority: 5, at: tidy[0].at, merges: (by.merge || []).slice(0, 3).map((m) => ({ from: m.from, into: m.into, into_id: m.into_id })),
+      fixed: (by.repair || []).reduce((a, r) => a + (r.fixed || 0) + (r.removed || 0), 0) });
+  }
+
+  items.sort((a, b) => a.priority - b.priority || (b.at || 0) - (a.at || 0));
+  return json({ days, items });
+}
+
+// ===== 今日灵感：后台刷新 + 秒开（先返回池子里已有的，再在后台更新）=====
+// 原则：用户打开时只读数据库；抓来源、调 AI 都在后台（定时任务 / waitUntil）做，失败也不影响用户看到内容
+const NEWS_STALE_MS = 30 * 60_000;     // 超过 30 分钟算旧了，后台刷新一次
+const NEWS_REFRESH_LOCK_MS = 3 * 60_000; // 同一频道 3 分钟内只刷新一次（防止很多人同时打开重复调 AI）
+let NEWS_META_READY = false;
+async function ensureNewsMeta(env) {
+  if (NEWS_META_READY) return;
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS news_meta (
+    channel TEXT PRIMARY KEY, refreshed_at INTEGER, started_at INTEGER, tip TEXT, date TEXT, updated TEXT, sources TEXT, error TEXT)`).run();
+  NEWS_META_READY = true;
+}
+async function getNewsMeta(env, channel) {
+  try { await ensureNewsMeta(env); return await env.DB.prepare('SELECT * FROM news_meta WHERE channel = ?').bind(channel).first(); } catch { return null; }
+}
+
+// 抓来源 → 只让小麦处理没见过的 → 追加进今天的池子；结果记在 news_meta。失败只记错误，不抛
+async function refreshNewsChannel(env, channel, ctx) {
+  const sources = newsSourceList(env, channel);
+  if (!sources.length) return { ok: false, error: 'no sources' };
+  await ensureNewsPool(env); await ensureNewsMeta(env);
+  // 抢锁：别人刚开始刷新就不再重复
+  const now = Date.now();
+  const lock = await env.DB.prepare(
+    `INSERT INTO news_meta (channel, started_at) VALUES (?, ?)
+     ON CONFLICT(channel) DO UPDATE SET started_at = excluded.started_at
+     WHERE news_meta.started_at IS NULL OR news_meta.started_at < ?`
+  ).bind(channel, now, now - NEWS_REFRESH_LOCK_MS).run().catch(() => null);
+  if (lock && lock.meta && lock.meta.changes === 0) return { ok: false, skipped: true };
+
+  const today2 = bjDay();
+  try {
+    const results = await Promise.allSettled(sources.map((u) => fetchNewsSource(env, u)));
+    const ok = [], errors = [];
+    results.forEach((r, i) => r.status === 'fulfilled' ? ok.push(r.value) : errors.push(`${new URL(sources[i]).hostname}: ${r.reason?.message || r.reason}`));
+    if (errors.length) console.error('[news] 部分来源失败:', channel, errors.join(' | '));
+    if (!ok.length) {
+      await env.DB.prepare('UPDATE news_meta SET started_at = NULL, error = ? WHERE channel = ?').bind(errors.join(' | ').slice(0, 300), channel).run();
+      return { ok: false, error: errors.join(' | ') };
+    }
+    // 60s 只有一句话标题、没正文：有带正文的来源拉成功时，60s 只提供「每日微语」和日期，不进列表
+    const listSources = ok.some((r) => r.type !== '60s') ? ok.filter((r) => r.type !== '60s') : ok;
+    const seen = new Set(), items = [];
+    const maxLen = Math.max(...listSources.map((r) => r.items.length));
+    for (let k = 0; k < maxLen && items.length < 40; k++) {
+      for (const r of listSources) {
+        const n = r.items[k];
+        if (!n) continue;
+        const key = n.title.replace(/\s/g, '').slice(0, 14);
+        if (seen.has(key)) continue;
+        seen.add(key); items.push(n);
+      }
+    }
+    const tip = (ok.find((r) => r.tip)?.tip || '').slice(0, 120);
+    const date = ok.map((r) => r.date).filter(Boolean).sort().pop() || '';
+    const updated = ok.map((r) => r.updated).filter(Boolean).sort().pop() || '';
+    const fetchStart = Date.now();
+
+    const keyed = items.map((n) => ({ ...n, _id: newsKey(channel, n.title) }));
+    const ids = keyed.map((n) => n._id);
+    const existing = new Set();
+    for (let k = 0; k < ids.length; k += 50) {
+      const part = ids.slice(k, k + 50);
+      const r = await env.DB.prepare(`SELECT id FROM news_items WHERE id IN (${part.map(() => '?').join(',')})`).bind(...part).all();
+      for (const x of r.results || []) existing.add(x.id);
+    }
+    const fresh = keyed.filter((n) => !existing.has(n._id)).slice(0, 20);
+    if (fresh.length) {
+      const picked = await pickNewsWithXiaomai(env, fresh, channel).catch(() => null);
+      // AI 挂了也照样入池（按关键词打分类、没有点评），保证有内容
+      const chosen = picked
+        ? picked.map((p) => ({ ...p, _id: newsKey(channel, p.full || p.title) }))
+        : fresh.slice(0, 12).map((n) => ({ ...n, full: n.title, tag: channel === 'news' ? guessNewsTag(n.title) : (CHANNEL_TAGS[channel]?.[0] || ''), light: true }));
+      const chosenIds = new Set(chosen.map((c) => c._id));
+      const stmts = chosen.map((c, idx) => env.DB.prepare(
+        `INSERT OR IGNORE INTO news_items (id, channel, day, first_seen, title, full, link, source, tag, say, light, image, summary, pub_ts)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+      ).bind(c._id, channel, today2, fetchStart + (chosen.length - idx), String(c.title || '').slice(0, 120), String(c.full || c.title || '').slice(0, 200),
+        c.link || '', String(c.source || '').slice(0, 40), c.tag || '', String(c.say || '').slice(0, 80), c.light === false ? 0 : 1,
+        c.image || '', String(c.summary || '').slice(0, 2500), Number(c.published) > 0 && Number(c.published) <= Date.now() + 3600_000 ? Number(c.published) : null));
+      // 小麦没挑上的记个占位（light = -1），下次不再交给它
+      if (picked) for (const n of fresh) if (!chosenIds.has(n._id)) stmts.push(env.DB.prepare(
+        `INSERT OR IGNORE INTO news_items (id, channel, day, first_seen, title, light) VALUES (?,?,?,?,?,-1)`
+      ).bind(n._id, channel, today2, fetchStart, String(n.title || '').slice(0, 120)));
+      if (stmts.length) await env.DB.batch(stmts);
+    }
+    await env.DB.prepare('UPDATE news_meta SET refreshed_at = ?, started_at = NULL, tip = ?, date = ?, updated = ?, sources = ?, error = ? WHERE channel = ?')
+      .bind(Date.now(), tip, date, updated, ok.map((r) => r.type).join(','), errors.join(' | ').slice(0, 300) || null, channel).run();
+    // 记住「那天的新闻」（只存新闻频道）
+    if (channel === 'news' && date) {
+      const top = await env.DB.prepare('SELECT title, tag, link, image FROM news_items WHERE channel = ? AND day = ? AND light >= 0 ORDER BY COALESCE(pub_ts, first_seen) DESC LIMIT 5').bind(channel, today2).all().catch(() => null);
+      if (top?.results?.length) await saveNewsSnapshot(env, date, top.results, tip).catch((e) => console.warn('[news] 快照保存失败:', e.message));
+    }
+    return { ok: true, added: fresh.length };
+  } catch (e) {
+    console.error('[news] 刷新失败:', channel, e.message);
+    await env.DB.prepare('UPDATE news_meta SET started_at = NULL, error = ? WHERE channel = ?').bind(String(e.message).slice(0, 300), channel).run().catch(() => {});
+    return { ok: false, error: e.message };
+  }
+}
+
+// 定时任务：所有配了来源的频道都在后台准备好（用户打开时直接读）
+async function refreshAllNewsChannels(env) {
+  for (const ch of NEWS_CHANNELS) {
+    if (ch === 'quote' || !newsSourceList(env, ch).length) continue;
+    try { await refreshNewsChannel(env, ch); } catch (e) { console.warn('[cron] news refresh fail:', ch, e.message); }
+  }
+}
+
+// 读池子：先拿今天的；不够就往前几天补（最多 7 天），保证有内容可看
+async function readNewsPool(env, channel, day, since, fill = true) {
+  await ensureNewsPool(env);
+  const r = await env.DB.prepare('SELECT * FROM news_items WHERE channel = ? AND day = ? AND light >= 0 ORDER BY COALESCE(pub_ts, first_seen) DESC LIMIT 80').bind(channel, day).all();
+  let rows = r.results || [];
+  let filled = false;
+  if (fill && rows.length < 6) {
+    const minDay = bjDay(Date.now(), NEWS_POOL_DAYS - 1);
+    const more = await env.DB.prepare('SELECT * FROM news_items WHERE channel = ? AND day < ? AND day >= ? AND light >= 0 ORDER BY day DESC, COALESCE(pub_ts, first_seen) DESC LIMIT ?')
+      .bind(channel, day, minDay, 30 - rows.length).all();
+    if (more.results?.length) { rows = rows.concat(more.results); filled = true; }
+  }
+  return { items: rows.map((x) => poolRowToItem(x, since)), filled };
+}
+
+// ===== GET /api/news — 「今天」页的今日灵感 =====
 async function handleNews(request, env, _JWT_SECRET, _params, ctx) {
   const user = await authUser(request, jwtSecrets(env));
   if (!user) return json({ error: 'unauthorized' }, 401);
-  const src = String(env.NEWS_RSS_URL || '').trim();
-  if (!src) return json({ enabled: false, items: [] });
+  const q = new URL(request.url).searchParams;
+  const channel = NEWS_CHANNELS.includes(q.get('channel')) ? q.get('channel') : 'news';
+  const channels = newsChannelsAvailable(env);
+  // 🌙 一句话：本地句库 + 一言（一天一份缓存），不调 AI
+  if (channel === 'quote') {
+    const d = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+    return json({ enabled: true, channel, channels, items: await dailyQuoteWithHitokoto(d, ctx), tip: '', picked: false, date: d, updated: '', wallpaper: await dailyWallpaper(env, d, ctx) });
+  }
+  const sources = newsSourceList(env, channel);
+  const today = bjDay();
+  if (!sources.length && channel === 'psy') {
+    return json({ enabled: true, channel, channels, items: psyLocalItems(today), tip: '', picked: false, date: today, updated: '' });
+  }
+  if (!sources.length) return json({ enabled: false, channel, channels, items: [] });
 
-  const cache = caches.default;
-  const cacheKey = new Request('https://cache.mydiary.internal/news?src=' + encodeURIComponent(src));
-  const hit = await cache.match(cacheKey);
-  if (hit) return json(await hit.json());
+  // ?day=YYYY-MM-DD：看往期（最近 7 天）；不传就是今天
+  const reqDay = /^\d{4}-\d{2}-\d{2}$/.test(q.get('day') || '') ? q.get('day') : today;
+  const minDay = bjDay(Date.now(), NEWS_POOL_DAYS - 1);
+  const days = Array.from({ length: NEWS_POOL_DAYS }, (_, k) => bjDay(Date.now(), k));
+  if (reqDay < minDay || reqDay > today) return json({ enabled: true, channel, channels, items: [], days, day: reqDay, error: '只能看最近 7 天' });
+  const dayCounts = async () => {
+    try {
+      const r = await env.DB.prepare('SELECT day, COUNT(*) AS n FROM news_items WHERE channel = ? AND day >= ? AND light >= 0 GROUP BY day').bind(channel, minDay).all();
+      return Object.fromEntries((r.results || []).map((x) => [x.day, x.n]));
+    } catch { return {}; }
+  };
 
   try {
-    const res = await fetch(src, { headers: { 'User-Agent': 'MyDiary/1.0' }, cf: { cacheTtl: 1800 } });
-    if (!res.ok) return json({ enabled: true, items: [] });
-    const xml = (await res.text()).slice(0, 300000);
-    const decode = (t) => String(t || '')
-      .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
-      .replace(/<[^>]+>/g, '')
-      .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
-      .trim();
-    const items = [];
-    const re = /<(item|entry)[\s>][\s\S]*?<\/\1>/g;
-    let m;
-    while ((m = re.exec(xml)) && items.length < 5) {
-      const block = m[0];
-      const title = decode((block.match(/<title[^>]*>([\s\S]*?)<\/title>/) || [])[1]);
-      let link = decode((block.match(/<link[^>]*>([\s\S]*?)<\/link>/) || [])[1]);
-      if (!link) link = (block.match(/<link[^>]*href="([^"]+)"/) || [])[1] || '';
-      if (title && /^https?:\/\//.test(link)) items.push({ title: title.slice(0, 80), link });
+    const meta = await getNewsMeta(env, channel);
+    const refreshedAt = Number(meta?.refreshed_at || 0);
+    const stale = Date.now() - refreshedAt > NEWS_STALE_MS;
+    // 「新」= 最近一次刷新进来的
+    const since = refreshedAt ? refreshedAt - 5 * 60_000 : 0;
+
+    // 往期：只读
+    if (reqDay !== today) {
+      const { items } = await readNewsPool(env, channel, reqDay, 0, false);
+      return json({ enabled: true, channel, channels, items, picked: true, date: reqDay, day: reqDay, days, total: items.length, counts: await dayCounts() });
     }
-    const out = { enabled: true, items };
-    ctx?.waitUntil?.(cache.put(cacheKey, new Response(JSON.stringify(out), {
-      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'max-age=1800' },
-    })));
-    return json(out);
+
+    let { items, filled } = await readNewsPool(env, channel, today, since);
+    let refreshing = false;
+    if (!items.length) {
+      // 池子是空的（新部署 / 第一次）：这一次只能现场刷一次（最多等一次），之后都走后台
+      await refreshNewsChannel(env, channel, ctx);
+      ({ items, filled } = await readNewsPool(env, channel, today, Date.now() - 10 * 60_000));
+    } else if (stale) {
+      // 先把已有的返回，后台再刷新（用户不用等抓来源和 AI）
+      refreshing = true;
+      ctx?.waitUntil?.(refreshNewsChannel(env, channel, ctx).catch(() => {}));
+    }
+    const m2 = items.length ? meta : await getNewsMeta(env, channel);
+    if (channel === 'psy') items = [...items, ...psyLocalItems(today)].slice(0, 40);
+    const todayCount = items.filter((x) => x.day === today).length;
+    return json({
+      enabled: true, channel, channels,
+      items,
+      tip: m2?.tip || '', picked: true,
+      date: m2?.date || '', updated: m2?.updated || '',
+      day: today, days, total: todayCount,
+      newToday: items.filter((x) => x.isNew && x.day === today).length,
+      // 今天不够、用前几天补上了：前端可以提示「先看看之前的」
+      filled, refreshing,
+      error: m2?.error && !items.length ? m2.error : undefined,
+      sources: String(m2?.sources || '').split(',').filter(Boolean),
+      fetched_at: Number(m2?.refreshed_at || 0) || undefined,
+      counts: await dayCounts(),
+    });
   } catch (e) {
     console.error('[news] 失败:', e.message);
-    return json({ enabled: true, items: [] });
+    return json({ enabled: true, channel, channels, items: channel === 'psy' ? psyLocalItems(today) : [], error: e.message });
   }
 }
 

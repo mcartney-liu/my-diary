@@ -10,6 +10,7 @@ import { useAuth } from "../AuthContext";
 import { listMemory, lifeOverview, getToken, kbDescText, type LifeItem } from "../api";
 import { cachedGet, peek } from "../dataCache";
 import Xiaomai, { moodFor } from "./Xiaomai";
+import { useIsPc } from "../layoutMode";
 
 // 回答用 Markdown 渲染（原来是纯文本，**加粗**、- 列表 会原样露出来）
 const MD_COMPONENTS = {
@@ -29,7 +30,7 @@ function fmtMD(d?: string) {
   return m && dd ? `${m}月${dd}日` : d;
 }
 
-interface DiarySource { diary_id: string; date?: string; score: number; content?: string; }
+interface DiarySource { diary_id?: string; date?: string; score: number; content?: string; kind?: "wiki"; kb_id?: string; kb_title?: string; page_id?: string; title?: string; summary?: string; }
 interface WikiSource { page_id: string; title: string; summary: string; score: number; }
 
 interface Msg {
@@ -185,6 +186,7 @@ function UserAvatar() {
 }
 
 export default function AiChatView() {
+  const isPc = useIsPc();
   const { user } = useAuth();
   const userId = user?.id || "anon";
   const keys = useMemo(() => storageKeys(userId), [userId]);
@@ -342,7 +344,7 @@ export default function AiChatView() {
               ...s,
               msgs: [...s.msgs, {
                 role: "ai", source_type: "wiki",
-                content: "我这边只帮你创建知识库，已经帮你建好啦 ✅\n\n去「我的 → 知识库」看详情、汇入资料，或者选一个知识库开始提问～",
+                content: "我这边只帮你创建知识库，已经帮你建好啦 ✅\n\n去「回忆 → 知识库」看详情、汇入资料，或者选一个知识库开始提问～",
               }],
             }));
             setLoading(false);
@@ -457,7 +459,7 @@ export default function AiChatView() {
                           createdCats.map((c) => `  • ${c.name}${c.template_key ? "（" + c.template_key + "）" : ""}`).join("\n") +
                           "\n\n📋 每个分类都配好了模板，可以直接往里面汇入资料！"
                         : "\n\n✅ 知识库已就绪，可以汇入资料了！") +
-                      `\n\n💡 去「我的 → 知识库」看详情，或者直接在这里开始提问～`,
+                      `\n\n💡 去「回忆 → 知识库」看详情，或者直接在这里开始提问～`,
                   }],
                 }));
               } catch (e: any) {
@@ -465,7 +467,7 @@ export default function AiChatView() {
                   ...s,
                   msgs: [...s.msgs, {
                     role: "ai", source_type: "wiki",
-                    content: `❌ 创建失败：${e?.message || "未知错误"}\n\n可以再试一次，或者去「我的 → 知识库」手动创建。`,
+                    content: `❌ 创建失败：${e?.message || "未知错误"}\n\n可以再试一次，或者去「回忆 → 知识库」手动创建。`,
                   }],
                 }));
                 setCreatingKb(null);
@@ -621,7 +623,7 @@ export default function AiChatView() {
           if (!raf) raf = requestAnimationFrame(flush);
         },
         sources: (src) => patch((m) => ({ ...m, sources: src })),
-      }, ctrl.signal);
+      }, ctrl.signal, "all");
       if (raf) cancelAnimationFrame(raf);
       flush();
       patch((m) => { const { _k, ...rest } = m as any; return { ...rest, streaming: false }; });
@@ -640,7 +642,7 @@ export default function AiChatView() {
       }
       // 一个字都没收到 → 退回原来的非流式接口
       try {
-        const res = await askDiary(question, recent, diaryWebSearch);
+        const res = await askDiary(question, recent, diaryWebSearch, "all");
         patch((m) => { const { _k, ...rest } = m as any; return { ...rest, streaming: false, content: res.answer, sources: res.sources || [] }; });
       } catch (e2: any) {
         patch((m) => { const { _k, ...rest } = m as any; return { ...rest, streaming: false, content: "抱歉，出了点问题：" + (e2?.message || "请求失败") }; });
@@ -820,7 +822,8 @@ export default function AiChatView() {
     const s: Session = {
       id: uid(), title: "新对话", msgs: [], createdAt: Date.now(),
       source_type: active?.source_type || "diary",
-      kb_id: undefined,  // 新建对话不绑定 KB，每次都是干净的
+      // 问知识库时，新对话沿用当前这个库（和问日记一样，点了就直接是一个空的新对话）
+      kb_id: (active?.source_type || "diary") === "wiki" ? active?.kb_id : undefined,
     };
     setSessions((list) => [s, ...list]);
     setActiveId(s.id);
@@ -878,6 +881,11 @@ export default function AiChatView() {
   function setKbForActive(kbId: string) {
     setCreatingKb(null);
     setSessions((list) => {
+      // 当前是一个还没开始聊的空会话（刚点了新对话）→ 直接绑到这个库，不跳回旧对话
+      const cur = list.find((s) => s.id === activeId);
+      if (cur && cur.msgs.length === 0 && (cur.source_type || "diary") === "wiki") {
+        return list.map((s) => (s.id === cur.id ? { ...s, kb_id: kbId } : s));
+      }
       // 优先回到这个库最近的一次对话（旧版总是开一个新的空会话，聊到一半切走再切回来就找不到了）
       const recent = list
         .filter((s) => s.source_type === "wiki" && s.kb_id === kbId)
@@ -908,73 +916,7 @@ export default function AiChatView() {
     return [`「${name}」里都有什么？`, "最近收进来的是什么？", "帮我总结一下重点"];
   }, [active?.msgs, activeKb?.title]);
 
-  return (
-    <section className="flex flex-col relative h-full min-h-0">
-      {/* 顶部操作栏 */}
-      <div className="flex items-center justify-between px-4 py-2.5 gap-2">
-        <div className="flex items-center gap-2 flex-1 min-w-0">
-          <button
-            onClick={() => setShowHistory((v) => !v)}
-            className={`h-8 px-3 rounded-full text-xs border transition active:scale-95 shrink-0 ${showHistory ? "bg-paper-ink text-paper-bg border-paper-ink" : "bg-paper-card text-paper-ink2 border-paper-line/70 hover:text-paper-ink"}`}
-            title="历史对话"
-          >
-            🕘 历史
-          </button>
-          {/* 问日记 / 问知识库 */}
-          <div className="grid grid-cols-2 p-0.5 rounded-full bg-paper-line/40 shrink-0">
-            <button
-              onClick={() => setSourceTypeForActive("diary")}
-              className={`h-7 px-3 text-xs rounded-full transition ${
-                activeType === "diary" ? "bg-paper-card text-paper-ink font-medium shadow-sm" : "text-paper-ink2 hover:text-paper-ink"
-              }`}
-            >
-              问日记
-            </button>
-            <button
-              onClick={() => setSourceTypeForActive("wiki")}
-              className={`h-7 px-3 text-xs rounded-full transition ${
-                activeType === "wiki" ? "bg-paper-card text-paper-ink font-medium shadow-sm" : "text-paper-ink2 hover:text-paper-ink"
-              }`}
-            >
-              问知识库
-            </button>
-          </div>
-          {/* 知识库模式：KB 下拉 —— 永远不空 */}
-          {activeType === "wiki" && (
-            <select
-              value={active?.kb_id || "__none__"}
-              onChange={(e) => {
-                const v = e.target.value;
-                if (v && v !== "__none__") { setKbForActive(v); }
-              }}
-              className="h-7 text-xs border border-paper-line/70 bg-paper-card rounded-full px-2 text-paper-ink2 min-w-0 max-w-[140px] focus:outline-none focus:border-paper-ink"
-              title="选择知识库"
-            >
-              <option value="__none__" disabled>选知识库…</option>
-              {kbs.map((kb) => (
-                <option key={kb.id} value={kb.id}>{kb.title}</option>
-              ))}
-            </select>
-          )}
-        </div>
-        <button
-          onClick={newChat}
-          className="h-8 px-3 rounded-full text-xs bg-paper-card border border-paper-line/70 text-paper-ink2 hover:text-paper-ink transition active:scale-95 shrink-0"
-          title="新建对话"
-        >
-          ＋ 新对话
-        </button>
-      </div>
-
-      {/* 历史会话抽屉 —— 按当前模式过滤 */}
-      {showHistory && (
-        <div className="absolute top-[48px] left-0 right-0 bottom-0 z-10 bg-paper-bg/95 backdrop-blur-sm flex flex-col border-r border-paper-line">
-          <div className="px-4 py-3 border-b border-paper-line text-xs text-paper-ink2 flex items-center justify-between">
-            <span>全部对话（{sessions.filter((s) => s.msgs.length > 0).length}）</span>
-            <button onClick={() => setShowHistory(false)} className="hover:text-paper-ink">✕</button>
-          </div>
-          <div className="flex-1 overflow-y-auto py-2">
-            {(() => {
+  const historyRows = (() => {
               // 所有会话按最近使用排序，每条带来源标签（日记 / 哪个知识库），不用先切模式才能找到
               const list = sessions
                 .filter((s) => s.msgs.length > 0)
@@ -987,7 +929,68 @@ export default function AiChatView() {
                   : "📖 日记";
                 return <SessionRow key={s.id} s={s} activeId={activeId} onSwitch={switchSession} onDelete={deleteSession} source={src} />;
               });
-            })()}
+            })();
+  const historyCount = sessions.filter((s) => s.msgs.length > 0).length;
+
+  return (
+    <section className={isPc ? "flex h-full min-h-0 gap-4 px-4 py-3" : "flex flex-col relative h-full min-h-0"}>
+      {/* 🖥️ 电脑版：历史对话常驻在左栏 */}
+      {isPc && (
+        <aside className="card w-60 shrink-0 flex flex-col min-h-0 overflow-hidden">
+          <div className="px-4 pt-3 pb-2 flex items-center justify-between">
+            <span className="section-label">历史对话（{historyCount}）</span>
+            <button onClick={newChat} className="text-xs text-paper-accent hover:underline">＋ 新对话</button>
+          </div>
+          <div className="flex-1 overflow-y-auto pb-2">{historyRows}</div>
+        </aside>
+      )}
+      <div className={isPc ? "card flex-1 min-w-0 flex flex-col relative min-h-0 overflow-hidden" : "contents"}>
+      {/* 顶部操作栏 */}
+      <div className="flex items-center justify-between px-4 py-2.5 gap-2">
+        <div className="flex items-center gap-2 flex-1 min-w-0">
+          {!isPc && <button
+            onClick={() => setShowHistory((v) => !v)}
+            className={`h-8 px-3 rounded-full text-xs border transition active:scale-95 shrink-0 ${showHistory ? "bg-paper-ink text-paper-bg border-paper-ink" : "bg-paper-card text-paper-ink2 border-paper-line/70 hover:text-paper-ink"}`}
+            title="历史对话"
+          >
+            🕘 历史
+          </button>}
+          {/* 🧠 一个输入框问全部：默认日记 + 人和事 + 全部知识库一起找；想限定时「只问 ▾」选一个库 */}
+          <select
+            value={activeType === "wiki" ? (active?.kb_id || "__none__") : "__all__"}
+            onChange={(e) => {
+              const v = e.target.value;
+              if (v === "__all__") setSourceTypeForActive("diary");
+              else if (v && v !== "__none__") { if (activeType !== "wiki") setSourceTypeForActive("wiki"); setKbForActive(v); }
+            }}
+            className={`h-8 text-xs border rounded-full px-3 min-w-0 max-w-[200px] focus:outline-none transition ${activeType === "wiki" ? "border-paper-accent/60 bg-paper-accent/10 text-paper-accent" : "border-paper-line/70 bg-paper-card text-paper-ink2"}`}
+            title="在哪里找"
+          >
+            <option value="__all__">🔍 全部：日记 + 知识库</option>
+            {activeType === "wiki" && !active?.kb_id && <option value="__none__" disabled>只问…</option>}
+            {kbs.map((kb) => (
+              <option key={kb.id} value={kb.id}>只问 {kb.title}</option>
+            ))}
+          </select>
+        </div>
+        <button
+          onClick={newChat}
+          className="h-8 px-3 rounded-full text-xs bg-paper-card border border-paper-line/70 text-paper-ink2 hover:text-paper-ink transition active:scale-95 shrink-0"
+          title="新建对话"
+        >
+          ＋ 新对话
+        </button>
+      </div>
+
+      {/* 历史会话抽屉 —— 按当前模式过滤 */}
+      {showHistory && !isPc && (
+        <div className="absolute top-[48px] left-0 right-0 bottom-0 z-10 bg-paper-bg/95 backdrop-blur-sm flex flex-col border-r border-paper-line">
+          <div className="px-4 py-3 border-b border-paper-line text-xs text-paper-ink2 flex items-center justify-between">
+            <span>全部对话（{sessions.filter((s) => s.msgs.length > 0).length}）</span>
+            <button onClick={() => setShowHistory(false)} className="hover:text-paper-ink">✕</button>
+          </div>
+          <div className="flex-1 overflow-y-auto py-2">
+            {historyRows}
           </div>
         </div>
       )}
@@ -1025,10 +1028,10 @@ export default function AiChatView() {
             <div className="pt-4 text-center">
               <div className="text-base font-semibold text-paper-ink">想问哪个知识库？</div>
               <div className="text-xs text-paper-ink2 mt-1">
-                {kbs.length > 0 ? "选一个，我在里面帮你找" : "还没有知识库，去「回忆 → 知识」建一个吧"}
+                {kbs.length > 0 ? "选一个，我在里面帮你找" : "还没有知识库，去「回忆 → 知识库」建一个吧"}
               </div>
               {kbs.length === 0 && (
-                <button type="button" onClick={() => nav("/people")} className="mt-3 text-xs px-3 py-1.5 rounded-full bg-paper-accent text-white">去建知识库</button>
+                <button type="button" onClick={() => nav("/collections")} className="mt-3 text-xs px-3 py-1.5 rounded-full bg-paper-accent text-white">去建知识库</button>
               )}
             </div>
 
@@ -1077,7 +1080,7 @@ export default function AiChatView() {
               className={`max-w-full min-w-[3rem] rounded-2xl px-4 py-2.5 text-sm leading-relaxed break-words ${
                 m.role === "user"
                   ? "bg-paper-ink text-paper-bg rounded-br-md whitespace-pre-wrap"
-                  : "bg-paper-card border border-paper-line/70 shadow-card text-paper-ink rounded-bl-md"
+                  : "font-story text-[15px] bg-paper-card border border-paper-line/70 shadow-card text-paper-ink rounded-bl-md"
               }`}
             >
               {m.streaming && !m.content
@@ -1089,7 +1092,7 @@ export default function AiChatView() {
               {m.sources?.length ? (
                 <div className="mt-2 pt-2 border-t border-paper-line/60 space-y-1.5">
                   <div className="text-[11px] text-paper-ink3">
-                    {m.source_type === "wiki" ? `来自 ${m.sources.length} 个知识页面` : `来自 ${m.sources.length} 篇日记`}
+                    {m.source_type === "wiki" ? `来自 ${m.sources.length} 个知识页面` : (() => { const w = (m.sources as DiarySource[]).filter((x) => x.kind === "wiki").length; const d = m.sources.length - w; return [d ? `${d} 篇日记` : "", w ? `${w} 条知识` : ""].filter(Boolean).join(" + ").replace(/^/, "来自 "); })()}
                   </div>
                   {m.source_type === "wiki"
                     ? // WikiSource 渲染（可点击跳转知识库页面）
@@ -1108,7 +1111,20 @@ export default function AiChatView() {
                         </button>
                       ))
                     : // DiarySource 渲染
-                      (m.sources as DiarySource[]).map((s, i) => (
+                      (m.sources as DiarySource[]).map((s, i) => s.kind === "wiki" ? (
+                        <button
+                          key={i}
+                          type="button"
+                          onClick={() => s.kb_id && s.page_id && openWikiPage(s.kb_id, s.page_id)}
+                          className="w-full text-left rounded-xl border border-paper-line/60 bg-paper-surface/60 px-3 py-2 hover:bg-paper-surface hover:border-paper-accent/40 transition"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="text-paper-accent font-medium truncate">📚 {(s.kb_title || "知识库").replace(/^\p{Extended_Pictographic}\s*/u, "")} · {s.title}</span>
+                            <span className="text-paper-ink3 shrink-0">打开 ›</span>
+                          </div>
+                          {s.summary && <div className="mt-0.5 text-[11px] leading-relaxed text-paper-ink2 line-clamp-2">{s.summary}</div>}
+                        </button>
+                      ) : (
                         <button
                           key={i}
                           type="button"
@@ -1271,7 +1287,7 @@ export default function AiChatView() {
             placeholder={
               activeType === "wiki"
                 ? (activeKb ? `问问「${activeKb.title}」…` : "先在上面选一个知识库")
-                : "问问小麦，比如：上周我去哪了？"
+                : "问日记、问知识库，都在这里～比如：上次见小林是哪天？"
             }
             className="flex-1 min-w-0 bg-transparent text-sm text-paper-ink placeholder:text-paper-ink3 outline-none py-1.5"
           />
@@ -1331,6 +1347,7 @@ export default function AiChatView() {
           </div>
         )}
       </Modal>
+      </div>
     </section>
   );
 }

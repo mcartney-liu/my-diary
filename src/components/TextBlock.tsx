@@ -85,7 +85,7 @@ export default function TextBlock({ block, onChange, onRemove, extraClass = "", 
         onCompositionStart={handleCompositionStart}
         onCompositionEnd={handleCompositionEnd}
         onBlur={resize}
-        placeholder={empty ? "在此书写..." : ""}
+        placeholder={empty ? "今天……" : ""}
         className={`w-full resize-none bg-transparent outline-none text-[17px] leading-8 text-paper-ink placeholder:text-paper-ink2/50 ${
           empty ? "min-h-[96px] py-1" : ""
         } ${extraClass}`}
