@@ -2615,7 +2615,7 @@ export async function handleWikiOptimizeDescription(request, env, JWT_SECRET, pa
 const TOPIC_BY_TEMPLATE = { sports: '运动', reading: '读书', travel: '旅行', health: '健康', gratitude: '感恩' };
 const SUGGEST_MIN_DIARIES = 5;
 
-async function topicCandidates(env, uid) {
+async function topicCandidates(env, uid, opts = {}) {
   // 最近 60 天的日记：按标签、模板数话题（纯 SQL + 计数，不调 AI）
   const since = new Date(Date.now() - 60 * 86400000).toISOString().slice(0, 10);
   const rows = (await env.DB.prepare(
@@ -2633,7 +2633,7 @@ async function topicCandidates(env, uid) {
   const has = (t) => kbs.some((k) => k.includes(t));
   return Object.entries(byTopic)
     .map(([topic, ids]) => ({ topic, diary_ids: [...ids] }))
-    .filter((x) => x.diary_ids.length >= SUGGEST_MIN_DIARIES && !has(x.topic))
+    .filter((x) => x.diary_ids.length >= (opts.min ?? SUGGEST_MIN_DIARIES) && !has(x.topic))
     .sort((a, b) => b.diary_ids.length - a.diary_ids.length);
 }
 
@@ -2667,8 +2667,17 @@ export async function handleKbGrowth(request, env, JWT_SECRET) {
     .slice(0, 1)
     .map((p) => ({ id: p.id, title: p.title, days: Math.floor((Date.now() - p.updated_at) / 86400000) }));
 
-  let suggest = null;
-  try { const c = await topicCandidates(env, uid); if (c.length) suggest = { topic: c[0].topic, diaries: c[0].diary_ids.length }; } catch (e) { console.warn('[kb growth] suggest fail:', e?.message); }
+  // 建库建议：够 5 篇 → suggest；还差一点（2~4 篇）→ progress，前端显示「已经写了 3/5 篇」
+  let suggest = null, progress = null;
+  try {
+    const c = await topicCandidates(env, uid, { min: 2 });
+    const ready = c.find((x) => x.diary_ids.length >= SUGGEST_MIN_DIARIES);
+    if (ready) suggest = { topic: ready.topic, diaries: ready.diary_ids.length };
+    else if (c.length) progress = { topic: c[0].topic, diaries: c[0].diary_ids.length, need: SUGGEST_MIN_DIARIES };
+  } catch (e) { console.warn('[kb growth] suggest fail:', e?.message); }
+  // 总量（用来判断是不是新用户：一个人和事都没有 → 前端显示引导）
+  const totalLife = (await env.DB.prepare("SELECT COUNT(*) AS n FROM wiki_pages WHERE kb_id=? AND user_id=? AND (is_system=0 OR is_system IS NULL)").bind(kbId, uid).first())?.n || 0;
+  const totalKb = (await env.DB.prepare("SELECT COUNT(*) AS n FROM wiki_pages WHERE user_id=? AND kb_id != ? AND (is_system=0 OR is_system IS NULL)").bind(uid, kbId).first())?.n || 0;
 
   const kbItems = kbNew.reduce((n, r) => n + (r.n || 0), 0);
   return json({
@@ -2676,7 +2685,7 @@ export async function handleKbGrowth(request, env, JWT_SECRET) {
     new_people: people.slice(0, 3).map((p) => ({ id: p.id, title: p.title, mentions: countSources(p.source_ids) })),
     new_places: places.slice(0, 2).map((p) => ({ id: p.id, title: p.title })),
     kbs: kbNew.map((r) => ({ id: r.kb_id, title: r.kb_title, count: r.n, titles: String(r.titles || '').split('、').slice(0, 3) })),
-    faded, suggest,
+    faded, suggest, progress, total_life: totalLife, total_kb: totalKb,
   });
 }
 

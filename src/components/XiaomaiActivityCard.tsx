@@ -18,14 +18,16 @@ function Row({ icon, children, onClick }: { icon: string; children: React.ReactN
   );
 }
 
-export default function XiaomaiActivityCard() {
+// embedded：被「小麦这几天」合并卡嵌进去时只渲染行，不要外框和标题
+export default function XiaomaiActivityCard({ embedded = false, max = 4, skipKinds = [] as string[] }: { embedded?: boolean; max?: number; skipKinds?: string[] } = {}) {
   const nav = useNavigate();
   const [items, setItems] = useState<XiaomaiActivityItem[] | null>(null);
   const [all, setAll] = useState(false);
   const [hiddenMem, setHiddenMem] = useState<number[]>([]);
 
   useEffect(() => { xiaomaiActivity(7).then((r) => setItems(r.items || [])).catch(() => setItems([])); }, []);
-  if (!items || items.length === 0) return null;
+  const list = (items || []).filter((it) => !skipKinds.includes(it.kind));
+  if (!items || list.length === 0) return null;
 
   const render = (it: XiaomaiActivityItem, i: number) => {
     switch (it.kind) {
@@ -96,14 +98,24 @@ export default function XiaomaiActivityCard() {
     }
   };
 
-  const shown = all ? items : items.slice(0, 4);
+  const shown = all ? list : list.slice(0, max);
+  if (embedded) return (
+    <div>
+      {shown.map(render)}
+      {list.length > max && (
+        <button type="button" onClick={() => setAll((v) => !v)} className="mt-1 text-[11px] text-paper-ink3 hover:text-paper-ink">
+          {all ? "收起" : `查看全部 ${list.length} 项 ›`}
+        </button>
+      )}
+    </div>
+  );
   return (
     <section className="rounded-2xl bg-gradient-to-br from-amber-50 to-paper-card border border-amber-100 shadow-card px-4 py-3.5">
       <div className="flex items-center justify-between mb-1">
         <span className="section-label">🌾 小麦这几天帮你做了</span>
-        {items.length > 4 && (
+        {list.length > max && (
           <button type="button" onClick={() => setAll((v) => !v)} className="text-[11px] text-paper-ink3 hover:text-paper-ink">
-            {all ? "收起" : `查看全部 ${items.length} 项 ›`}
+            {all ? "收起" : `查看全部 ${list.length} 项 ›`}
           </button>
         )}
       </div>

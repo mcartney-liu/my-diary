@@ -24,6 +24,7 @@ import Xiaomai from "./Xiaomai";
 import { useHint } from "./useOnce";
 import { useIsPc } from "../layoutMode";
 import MentionHints from "./MentionHints";
+import type { MentionItem } from "../api";
 import { wheatShower } from "../celebrate";
 import {
   DndContext,
@@ -2053,6 +2054,14 @@ export default function EditorPage({ initialDiary, initialDate, initialTemplateI
       setDirty(false);
       try { localStorage.removeItem(draftKey); } catch {}
       // 新建日记第一次保存 → 回「今天」页，让用户马上看到小麦的回应
+      // 🧠 保存后立刻告诉：正文提到了小麦已经认识的人 / 地方（本地匹配，不调 AI；新名字整点整理后才认得）
+      try {
+        const idx = peek<{ items: MentionItem[] }>("kb:mentions")?.items ?? [];
+        const body = [title, ...finalBlocks.filter((b) => b.kind === "text").map((b) => b.content)].join("\n");
+        const hit = idx.filter((it) => it.life && it.kind === "person" && body.includes(it.title)).sort((a, b) => b.mentions - a.mentions)[0];
+        if (hit) toast(`🌾 小麦记得${hit.title}，这是 TA 第 ${hit.mentions + 1} 次出现在你的日记里`, "ok");
+        else if (isFirstSave) toast("🌾 写好啦！日记里提到的人和地方，小麦过一会儿就会记住", "ok");
+      } catch { /* ignore */ }
       if (isFirstSave) wheatShower();
       if (isFirstSave && onCreated) { onCreated(diary); return; }
       // ✅ 只有云端也确认了才显示"已保存"（之前是不管云端成没成都先 toast，误导用户）

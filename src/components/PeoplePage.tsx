@@ -293,7 +293,9 @@ function PeopleList({ embedded = false }: { embedded?: boolean }) {
         ) : items === null ? (
           <EmptyState mood="thinking" title="小麦翻日记中…" />
         ) : shown.length === 0 ? (
-          <EmptyState mood="happy" title={KIND_META[tab].empty} />
+          <EmptyState mood="happy" title={KIND_META[tab].empty}
+            hint={items.length === 0 ? "不用手动添加：写日记时自然地提到名字和地方，小麦会自动整理到这里（通常一小时内）" : undefined}
+            action={<button type="button" className="btn-primary !h-8 !text-xs rounded-full" onClick={() => nav("/editor")}>✍️ 去写一篇</button>} />
         ) : (
           <ul className="space-y-2">
             {shown.map((x) => (

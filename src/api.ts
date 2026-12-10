@@ -536,6 +536,8 @@ export interface KbGrowth {
   kbs: { id: string; title: string; count: number; titles: string[] }[];
   faded: { id: string; title: string; days: number }[];
   suggest: { topic: string; diaries: number } | null;
+  progress?: { topic: string; diaries: number; need: number } | null;
+  total_life?: number; total_kb?: number;
 }
 export function kbGrowth() { return request<KbGrowth>("/api/kb/growth"); }
 // ✍️ 写日记时本地匹配用（人和事 + 知识库条目标题）
