@@ -22,6 +22,7 @@ import { toast, notify, confirmAsync } from "../uiFeedback";
 import MiniAiBubble from "./MiniAiBubble";
 import Xiaomai from "./Xiaomai";
 import { useHint } from "./useOnce";
+import { useIsPc } from "../layoutMode";
 import { wheatShower } from "../celebrate";
 import {
   DndContext,
@@ -626,6 +627,9 @@ export default function EditorPage({ initialDiary, initialDate, initialTemplateI
   const [aiHintDismissed, setAiHintDismissed] = useState(false);
   // 写作体验：顶部「更多」折叠、停笔提示、草稿已存、提示换一个
   const [showMore, setShowMore] = useState(false);
+  // 电脑版：信纸更宽、工具栏变成底部居中的浮动胶囊
+  const isPc = useIsPc();
+  const W = isPc ? "max-w-3xl" : "max-w-2xl";
   const [idleHint, setIdleHint] = useState(false);
   const [draftSavedAt, setDraftSavedAt] = useState<number | null>(null);
   const [promptShift, setPromptShift] = useState(0);
@@ -2177,7 +2181,7 @@ export default function EditorPage({ initialDiary, initialDate, initialTemplateI
     <div className="min-h-screen bg-paper-bg flex flex-col">
       {/* 顶栏 */}
       <header className="sticky top-0 z-10 bg-paper-bg/95 backdrop-blur border-b border-paper-line header-safe">
-        <div className="max-w-2xl mx-auto px-4 py-2.5 flex items-center justify-between">
+        <div className={`${W} mx-auto px-4 py-2.5 flex items-center justify-between`}>
           <button
             onClick={() => {
               // 有没保存的改动（新建 or 编辑都算）→ 提示；内容已经自动存成草稿，下次能恢复
@@ -2229,7 +2233,7 @@ export default function EditorPage({ initialDiary, initialDate, initialTemplateI
         </div>
       )}
 
-      <div className="max-w-2xl w-full mx-auto px-4 pt-1">
+      <div className={`${W} w-full mx-auto px-4 pt-1`}>
         {/* 📝 上次没保存的草稿 */}
         {draftOffer && (
           <div className="mt-2 flex items-center gap-2 px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-sm">
@@ -2510,7 +2514,7 @@ export default function EditorPage({ initialDiary, initialDate, initialTemplateI
 
       {/* 附近 POI（仅旅行模板 + 新建日记） */}
       {templateId === "travel" && !initialDiary && (
-        <div className="max-w-2xl w-full mx-auto px-4 mb-3">
+        <div className={`${W} w-full mx-auto px-4 mb-3`}>
           {!location?.lat ? (
             // === 还没定位 → 显示大按钮 ===
             <button
@@ -2589,7 +2593,7 @@ export default function EditorPage({ initialDiary, initialDate, initialTemplateI
       )}
 
       {/* 块列表 — 信纸区域 */}
-      <div className="max-w-2xl w-full mx-auto px-4 pb-24" style={{ paddingBottom: 96 + keyboardOffset }}>
+      <div className={`${W} w-full mx-auto px-4 pb-24`} style={{ paddingBottom: 96 + keyboardOffset }}>
         <div
           onFocusCapture={(e) => {
             const id = (e.target as HTMLElement).closest("[data-block-id]")?.getAttribute("data-block-id");
@@ -2797,8 +2801,8 @@ export default function EditorPage({ initialDiary, initialDate, initialTemplateI
       )}
 
       {/* 底部添加栏 */}
-      <footer className="fixed bottom-0 left-0 right-0 bg-paper-bg/95 backdrop-blur border-t border-paper-line z-20 footer-safe" style={{ bottom: keyboardOffset }}>
-        <div className="max-w-2xl mx-auto px-4 py-3 flex items-center justify-center gap-3">
+      <footer className={isPc ? "fixed bottom-5 left-1/2 -translate-x-1/2 z-20 rounded-full bg-paper-surface/90 backdrop-blur-md border border-paper-line/80 shadow-lg shadow-paper-ink/5" : "fixed bottom-0 left-0 right-0 bg-paper-bg/95 backdrop-blur border-t border-paper-line z-20 footer-safe"} style={isPc ? undefined : { bottom: keyboardOffset }}>
+        <div className={isPc ? "px-2 py-1.5 flex items-center justify-center gap-2" : "max-w-2xl mx-auto px-4 py-3 flex items-center justify-center gap-3"}>
           <input ref={imageInputRef} type="file" accept="image/*" className="hidden"
             onChange={(e) => e.target.files?.[0] && handleImagePick(e.target.files[0])} />
           <input ref={audioInputRef} type="file" accept="audio/*" className="hidden"
@@ -2834,13 +2838,13 @@ export default function EditorPage({ initialDiary, initialDate, initialTemplateI
 
         {/* 信纸选择 Drawer — 半屏底部弹出 */}
         {showWallpaperMenu && (
-          <div className="fixed inset-0 z-50 footer-safe flex items-end" onClick={() => setShowWallpaperMenu(false)}>
+          <div className={`fixed inset-0 z-50 footer-safe flex ${isPc ? "items-center justify-center p-6" : "items-end"}`} onClick={() => setShowWallpaperMenu(false)}>
             {/* 遮罩 */}
             <div className="absolute inset-0 bg-black/30 backdrop-blur-sm animate-[fade-in_0.2s]" />
 
             {/* 面板主体 */}
             <div
-              className="relative w-full max-h-[75vh] bg-paper-card rounded-t-2xl shadow-2xl overflow-hidden flex flex-col animate-[drawer-up_0.28s_ease-out]"
+              className={`relative w-full max-h-[75vh] bg-paper-card shadow-2xl overflow-hidden flex flex-col ${isPc ? "max-w-2xl rounded-2xl animate-[modal-pop_0.2s_ease-out_both]" : "rounded-t-2xl animate-[drawer-up_0.28s_ease-out]"}`}
               onClick={(e) => e.stopPropagation()}
             >
               {/* 拖拽把手 */}
@@ -3013,10 +3017,10 @@ export default function EditorPage({ initialDiary, initialDate, initialTemplateI
 
         {/* 模板选择 Drawer */}
         {showTemplateMenu && (
-          <div className="fixed inset-0 z-50 footer-safe flex items-end" onClick={() => setShowTemplateMenu(false)}>
+          <div className={`fixed inset-0 z-50 footer-safe flex ${isPc ? "items-center justify-center p-6" : "items-end"}`} onClick={() => setShowTemplateMenu(false)}>
             <div className="absolute inset-0 bg-black/30 backdrop-blur-sm animate-[fade-in_0.2s]" />
             <div
-              className="relative w-full max-h-[75vh] bg-paper-card rounded-t-2xl shadow-2xl overflow-hidden flex flex-col animate-[drawer-up_0.28s_ease-out]"
+              className={`relative w-full max-h-[75vh] bg-paper-card shadow-2xl overflow-hidden flex flex-col ${isPc ? "max-w-2xl rounded-2xl animate-[modal-pop_0.2s_ease-out_both]" : "rounded-t-2xl animate-[drawer-up_0.28s_ease-out]"}`}
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex justify-center pt-2 pb-1">

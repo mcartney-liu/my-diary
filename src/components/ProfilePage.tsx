@@ -10,7 +10,7 @@ import PaperLibrary from "./PaperLibrary";
 import WikiTemplatesView from "./WikiTemplatesView";
 import Captcha from "./Captcha";
 import BottomDock from "./BottomDock";
-import { useLayoutSetting, LAYOUT_LABEL, type LayoutSetting } from "../layoutMode";
+import { useLayoutSetting, useIsPc, LAYOUT_LABEL, type LayoutSetting } from "../layoutMode";
 
 interface MemoryItem { id: number; type: string; content: string; confidence: number; status: string; created_at: string; }
 
@@ -45,6 +45,8 @@ function getAvatarImg(key?: string): string | null {
 
 export default function ProfilePage() {
   const [layout, setLayout] = useLayoutSetting();
+  // 电脑版：左栏 个人卡片 + 工具，右栏 统计 / 模板 / 记忆
+  const isPc = useIsPc();
   const nav = useNavigate();
   const auth = useAuth();
   // 🔑 首帧优先用缓存：有上一份资料就直接渲染，不再整页「加载中...」
@@ -336,7 +338,7 @@ export default function ProfilePage() {
     <div className="min-h-screen bg-paper-bg pb-24">
       {/* 顶部 */}
       <header className="sticky top-0 z-20 backdrop-blur-sm bg-paper-bg/85 border-b border-paper-line/60 header-safe">
-        <div className="max-w-3xl mx-auto px-4 py-3 flex items-center gap-3">
+        <div className={`mx-auto py-3 flex items-center gap-3 ${isPc ? "max-w-6xl px-6" : "max-w-3xl px-4"}`}>
           <h1 className="text-paper-ink font-semibold text-lg tracking-wide flex-1">我的</h1>
           {/* ⭐ 右上角齿轮按钮 */}
           <div className="relative">
@@ -515,7 +517,8 @@ export default function ProfilePage() {
         </div>
       </header>
 
-      <main className="max-w-3xl mx-auto px-4 pt-5 space-y-5 animate-fade-up">
+      <main className={isPc ? "max-w-6xl mx-auto px-6 pt-5 pb-10 grid grid-cols-[360px_minmax(0,1fr)] gap-5 items-start animate-fade-up" : "max-w-3xl mx-auto px-4 pt-5 space-y-5 animate-fade-up"}>
+        <div className={isPc ? "space-y-5 min-w-0 sticky top-20" : "space-y-5"}>
         {/* 用户卡片 */}
         <section className="bg-paper-card rounded-card shadow-card border border-paper-line/50 p-5">
           <div className="flex items-center gap-4">
@@ -595,6 +598,8 @@ export default function ProfilePage() {
           </div>
         </section>
 
+        </div>
+        <div className={isPc ? "space-y-5 min-w-0" : "space-y-5"}>
         {/* Tab bar — 资料 / 知识已并入「回忆 → 知识」 */}
         <div className="flex gap-1 p-1 bg-paper-card rounded-card shadow-card border border-paper-line/50">
           {[
@@ -772,6 +777,7 @@ export default function ProfilePage() {
         <p className="text-center text-paper-ink3 text-xs pt-2">
           MyDiary · 纸风格日记 · Powered by Cloudflare
         </p>
+        </div>
       </main>
 
       {/* 📮 反馈弹窗 */}
