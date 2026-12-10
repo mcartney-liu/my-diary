@@ -158,8 +158,8 @@ export const capabilities = {
   /** 原生分享（待接入 Capacitor Share 插件） */
   nativeShare: false,
 
-  /** 本地通知 / 推送（待接入） */
-  pushNotification: false,
+  /** 本地通知：Web 用 Notification API；安卓 App 装了 @capacitor/local-notifications 才可用（见 notify()） */
+  pushNotification: typeof window !== "undefined" && ("Notification" in window || !!(window as any).Capacitor?.Plugins?.LocalNotifications),
 } as const;
 
 // ================================================================
@@ -195,6 +195,37 @@ export function onAppResume(cb: () => void): () => void {
   };
 }
 
+/**
+ * 🔔 发一条本地通知（小麦的提醒）
+ * - 安卓 App：用 Capacitor LocalNotifications 插件（没装插件就什么都不做，返回 false）
+ * - Web：浏览器 Notification（要用户授权；页面开着才发得出来）
+ * 业务代码只调这个，不判断平台
+ */
+export async function requestNotifyPermission(): Promise<boolean> {
+  const LN = (window as any).Capacitor?.Plugins?.LocalNotifications;
+  if (isNativeApp && LN) {
+    try { const r = await LN.requestPermissions(); return r?.display === "granted"; } catch { return false; }
+  }
+  if (typeof Notification === "undefined") return false;
+  if (Notification.permission === "granted") return true;
+  try { return (await Notification.requestPermission()) === "granted"; } catch { return false; }
+}
+
+export async function notify(title: string, body: string, opts: { at?: Date; id?: number } = {}): Promise<boolean> {
+  const LN = (window as any).Capacitor?.Plugins?.LocalNotifications;
+  if (isNativeApp && LN) {
+    try {
+      await LN.schedule({ notifications: [{ id: opts.id ?? 1, title, body, schedule: opts.at ? { at: opts.at, allowWhileIdle: true } : undefined }] });
+      return true;
+    } catch { return false; }
+  }
+  if (typeof Notification === "undefined" || Notification.permission !== "granted") return false;
+  const fire = () => { try { new Notification(title, { body, icon: "/xiaomai/happy.webp", tag: "xiaomai" }); } catch { /* ignore */ } };
+  if (opts.at && opts.at.getTime() > Date.now()) window.setTimeout(fire, Math.min(opts.at.getTime() - Date.now(), 2 ** 31 - 1));
+  else fire();
+  return true;
+}
+
 // ================================================================
 // 六、统一导出
 // ================================================================
@@ -208,6 +239,8 @@ export const platform = {
   getToken,
   setToken,
   onAppResume,
+  notify,
+  requestNotifyPermission,
 } as const;
 
 export default platform;

@@ -2,6 +2,8 @@ import { useState, useRef, useEffect, useMemo, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "../uiFeedback";
 import { askDiary, askDiaryStream, AskStreamError, askWiki, addMemory, upsertDiary, listTemplates, wikiListKbs, wikiAddKb, wikiAddCategory, wikiAIDesignCategories, wikiOptimizeDescription, chatListSessions, chatUpsertSessions, chatDeleteSession, wikiAddSourceText, wikiIngestAll, wikiGetPage, type WikiKB, type WikiPage } from "../api";
+import type { XiaomaiAction } from "../api";
+import ActionCard from "./ActionCard";
 import Modal from "./Modal";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -50,6 +52,8 @@ interface Msg {
   imported?: boolean;         // 已汇入
   streaming?: boolean;        // 流式输出中（不持久化到云端）
   suggest?: string[];         // 这条回答附带的推荐追问（只属于这个会话）
+  action?: XiaomaiAction;     // 🛠️ 小麦想动手：确认卡
+  action_done?: boolean;      // 确认卡已处理（记上 / 不用了）
 }
 
 interface Session {
@@ -623,6 +627,7 @@ export default function AiChatView() {
           if (!raf) raf = requestAnimationFrame(flush);
         },
         sources: (src) => patch((m) => ({ ...m, sources: src })),
+        action: (a) => patch((m) => ({ ...m, action: a })),
       }, ctrl.signal, "all");
       if (raf) cancelAnimationFrame(raf);
       flush();
@@ -643,7 +648,7 @@ export default function AiChatView() {
       // 一个字都没收到 → 退回原来的非流式接口
       try {
         const res = await askDiary(question, recent, diaryWebSearch, "all");
-        patch((m) => { const { _k, ...rest } = m as any; return { ...rest, streaming: false, content: res.answer, sources: res.sources || [] }; });
+        patch((m) => { const { _k, ...rest } = m as any; return { ...rest, streaming: false, content: res.answer, sources: res.sources || [], action: res.action }; });
       } catch (e2: any) {
         patch((m) => { const { _k, ...rest } = m as any; return { ...rest, streaming: false, content: "抱歉，出了点问题：" + (e2?.message || "请求失败") }; });
       }
@@ -1140,6 +1145,9 @@ export default function AiChatView() {
                       ))}
                 </div>
               ) : null}
+              {m.role === "ai" && m.action && !m.streaming && (
+                m.action_done ? <div className="mt-2 text-[11px] text-paper-ink3 font-sans">✓ 已处理：{m.action.summary}</div> : <ActionCard action={m.action} onDone={() => updateActive((s) => ({ ...s, msgs: s.msgs.map((x) => (x === m ? { ...x, action_done: true } : x)) }))} />
+              )}
               {m.role === "user" && (
                 <RememberButton content={m.content} />
               )}

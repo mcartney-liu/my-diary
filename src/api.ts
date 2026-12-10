@@ -339,7 +339,7 @@ export function listSummaries() {
 
 // AI 日记问答
 export function askDiary(question: string, history?: { role: "user" | "assistant"; content: string }[], web_search = false, scope?: "all") {
-  return request<{ answer: string; sources: AskStreamSource[] }>('/api/ai/ask', {
+  return request<{ answer: string; sources: AskStreamSource[]; action?: XiaomaiAction }>('/api/ai/ask', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ question, history, web_search, scope }),
@@ -349,6 +349,12 @@ export function askDiary(question: string, history?: { role: "user" | "assistant
 // 小麦日记问答 · 流式版（SSE）
 // 边生成边回调 onDelta；检索到的引用通过 onSources 先到。
 // 返回值 received=true 表示已经收到过内容（调用方据此决定失败时是否还能退回非流式接口）。
+// 🛠️ 小麦想动手时返回的确认卡（用户点了才执行）
+export type XiaomaiAction =
+  | { type: "finance"; summary: string; payload: { direction: "expense" | "income"; amount: number; category: string; note: string; date: string } }
+  | { type: "plan"; summary: string; payload: { title: string; target_date: string | null } }
+  | { type: "milestone"; summary: string; payload: { type: "fixed" | "countdown"; title: string; target_mm?: number; target_dd?: number; target_date?: string } }
+  | { type: "collect"; summary: string; payload: { text: string } };
 export type AskStreamSource = { diary_id?: string; date?: string; score: number; content?: string; kind?: "wiki"; kb_id?: string; kb_title?: string; page_id?: string; title?: string; summary?: string };
 export class AskStreamError extends Error {
   received: boolean;
@@ -358,7 +364,7 @@ export async function askDiaryStream(
   question: string,
   history: { role: "user" | "assistant"; content: string }[] | undefined,
   web_search: boolean,
-  on: { delta: (text: string) => void; sources?: (s: AskStreamSource[]) => void },
+  on: { delta: (text: string) => void; sources?: (s: AskStreamSource[]) => void; action?: (a: XiaomaiAction) => void },
   signal?: AbortSignal,
   scope?: "all",
 ): Promise<void> {
@@ -384,6 +390,7 @@ export async function askDiaryStream(
     // 后端还是旧版本（不认识 stream 参数）→ 直接按 JSON 处理
     const j = await res.json().catch(() => null);
     if (j?.sources?.length) on.sources?.(j.sources);
+    if (j?.action) on.action?.(j.action);
     if (j?.answer) { received = true; on.delta(j.answer); return; }
     throw new AskStreamError("empty response", false);
   }
@@ -397,6 +404,7 @@ export async function askDiaryStream(
     let ev: any;
     try { ev = JSON.parse(line); } catch { return; }
     if (ev.type === "sources") on.sources?.(ev.sources || []);
+    else if (ev.type === "meta" && ev.action) on.action?.(ev.action);
     else if (ev.type === "delta" && ev.text) { received = true; on.delta(ev.text); }
     else if (ev.type === "error") throw new AskStreamError(ev.message || "stream error", received);
   };
@@ -539,6 +547,9 @@ export interface KbGrowth {
   progress?: { topic: string; diaries: number; need: number } | null;
   total_life?: number; total_kb?: number;
 }
+// 💌 小麦每周的一封信（上周一~周日；同一周只生成一次）
+export interface WeeklyLetter { week: string; from: string; to: string; letter: string; stats: { diaries?: number; moods?: Record<string, number>; words?: number } }
+export function weeklyLetter() { return request<WeeklyLetter>("/api/xiaomai/weekly"); }
 export function kbGrowth() { return request<KbGrowth>("/api/kb/growth"); }
 // ✍️ 写日记时本地匹配用（人和事 + 知识库条目标题）
 export interface MentionItem { id: string; kb_id: string; kb_title: string; title: string; life: boolean; kind: string; mentions: number; updated_at: number; summary: string }

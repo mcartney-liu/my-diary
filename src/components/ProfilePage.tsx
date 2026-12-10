@@ -10,6 +10,7 @@ import PaperLibrary from "./PaperLibrary";
 import WikiTemplatesView from "./WikiTemplatesView";
 import Captcha from "./Captcha";
 import BottomDock from "./BottomDock";
+import platform from "../platform";
 import { useLayoutSetting, useIsPc, LAYOUT_LABEL, type LayoutSetting } from "../layoutMode";
 
 interface MemoryItem { id: number; type: string; content: string; confidence: number; status: string; created_at: string; }
@@ -1475,9 +1476,9 @@ export default function ProfilePage() {
                     const newVal = !remindEnabled;
                     if (newVal) {
                       // 请求通知权限
-                      if (!("Notification" in window)) { notify("这个浏览器不支持系统通知，换用 App 或系统浏览器试试。", "不能开提醒"); return; }
-                      const perm = await Notification.requestPermission();
-                      if (perm !== "granted") { notify("通知权限被拒绝了。到浏览器设置里把这个站点的通知打开，再回来开启提醒。", "通知权限没开"); return; }
+                      if (!platform.capabilities.pushNotification) { notify("这个浏览器不支持系统通知，换用 App 或系统浏览器试试。", "不能开提醒"); return; }
+                      const ok = await platform.requestNotifyPermission();
+                      if (!ok) { notify("通知权限被拒绝了。到设置里把这个应用 / 站点的通知打开，再回来开启提醒。", "通知权限没开"); return; }
                     }
                     setRemindEnabled(newVal);
                     patchProfile({ remind_enabled: newVal ? 1 : 0, remind_time: remindTime });

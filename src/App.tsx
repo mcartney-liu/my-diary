@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useCallback, lazy, Suspense } from "react";
+import { useDailyReminder } from "./dailyReminder";
 import { Routes, Route, Navigate, useParams, useSearchParams, useNavigate } from "react-router-dom";
 import type { Diary, MoodId, DiaryBlock } from "./types";
 import { fmtDateLocal } from "./data";
@@ -232,6 +233,8 @@ export default function App() {
   // 过滤：正常日记（未软删）和回收站（已软删）
   // useMemo：原来每次渲染都生成新数组，所有页面依赖 diaries 的计算（月历、本周、心情统计…）都会重算
   const diaries = useMemo(() => allDiaries.filter((d) => !d.deletedAt), [allDiaries]);
+  // 🔔 小麦的每日提醒（我的 → 每日提醒 里开）
+  useDailyReminder(diaries);
   const deletedDiaries = useMemo(() => allDiaries.filter((d) => !!d.deletedAt), [allDiaries]);
   useEffect(() => { prefetchPages(); }, []);
 
