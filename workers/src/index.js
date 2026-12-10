@@ -28,6 +28,7 @@ import {
   saveDiaryToWikiSources, removeDiaryFromWiki, autoIngestLifeKbs,
   handleLifeOverview, handleLifePage, handleLifeRename, handleLifeMerge, handleLifeDelete,
   handleLifeByDiaries, handleLifeRecent, handleKbOverview, handleKbQuickCreate, handleKbCollect, handleLifeRepairLinks, handleKbCleanDescriptions,
+  handleKbGrowth, handleKbMentionIndex, handleKbSuggestCreate,
   handleWikiListPages, handleWikiGetPage, handleWikiUpdatePage, handleWikiDeletePage, handleWikiGenerateEntity, handleWikiSearch, handleWikiGraph,
   handleWikiIngestAll,
   handleWikiReindexVectors, pageVectorText,
@@ -241,6 +242,9 @@ export default {
       ["POST",   "/api/kb/quick-create",                  handleKbQuickCreate],
       ["POST",   "/api/kb/collect",                       handleKbCollect],
       ["POST",   "/api/kb/clean-descriptions",            handleKbCleanDescriptions],
+      ["GET",    "/api/kb/growth",                        handleKbGrowth],
+      ["GET",    "/api/kb/mention-index",                 handleKbMentionIndex],
+      ["POST",   "/api/kb/suggest-create",                handleKbSuggestCreate],
       ["POST",   "/api/wiki/ai-design-categories",               handleWikiAIDesignCategories],
       ["POST",   "/api/wiki/optimize-description",              handleWikiOptimizeDescription],
       ["POST",   "/api/transcribe",                              handleTranscribe],
@@ -2085,7 +2089,7 @@ async function callWorkersAI_LLM(env, question, context, topK, totalIndexed, his
   // 事实 + 片段 + 结构化数据 放进 system，保持 messages 里只有一条最后的 user（当前问题）
   const facts = `【事实】
 - 用户一共有 **${totalIndexed}** 篇已索引日记
-- 语义检索到 ${topK} 篇日记片段（可能和当前问题无关，不相关就忽略）：
+- 语义检索到 ${topK} 条片段（日记片段用 [数字] 标记；用户知识库里的内容用 [知识N·库名·条目] 标记，同样可以引用；可能和当前问题无关，不相关就忽略）：
 ${context || '（没有检索到相关日记）'}
 ${structuredFacts ? '\n\n【用户的结构化数据（权威事实，优先使用）】\n' + structuredFacts : ''}`;
   const memoryBlock = memoriesText ? `\n【关于这个用户，你记住了】\n${memoriesText}\n（在回答时自然地用上这些记忆，不要说"根据我的记忆"之类的话）` : '';
@@ -2298,6 +2302,8 @@ async function askDiaryCore(env, user, body, ctx, io = {}) {
     const factsPromise = Promise.all([loadStructuredFacts(env, user.uid), loadMemories(env, user.uid)]);
     factsPromise.catch(() => {});
     const qVec = await embedText(env, ragQuery);
+    // 🧠 一个输入框问全部（body.scope === 'all'）：同一个问题向量，再查人和事 + 全部知识库的页面
+    const wikiPromise = (body.scope === 'all' && qVec) ? searchAllWikiPages(env, user.uid, qVec, extractKeywords(ragQuery)).catch(() => []) : Promise.resolve([]);
     if (!qVec) return ({ answer: '抱歉，小麦这会儿有点忙不过来，稍后再试试吧 🙏', sources: [] });
     // 旧 SQL 按 diary_id(随机 UUID) 倒序取 50 → 等于随机 50 篇，且包含回收站/已硬删日记
     const [rows, countRow] = await Promise.all([
@@ -2331,7 +2337,7 @@ async function askDiaryCore(env, user, body, ctx, io = {}) {
     }).sort((a, b) => b.score - a.score);
 
     const totalIndexed = countRow?.c ?? rows.results.length;   // 真实日记总数（不是扫描条数）
-    if (!rows.results.length && !looksPersonal) return answerGeneral();
+    if (!rows.results.length && !looksPersonal && body.scope !== 'all') return answerGeneral();
     // 先多捞几条候选，给 reranker 精排的空间
     const CANDIDATE_COUNT = Math.min(12, rows.results.length);
     let candidates = scored.slice(0, CANDIDATE_COUNT);
@@ -2367,11 +2373,15 @@ async function askDiaryCore(env, user, body, ctx, io = {}) {
       : (c.vecScore ?? 0) >= VECTOR_MIN_SCORE;
     const top = candidates.slice(0, FINAL_TOP_K).filter(isRelevant);
     const contextParts = top.map((s, i) => `[${i+1}] ${s.content.slice(0, 400)}`);
+    const wikiTop = await wikiPromise;
+    wikiTop.forEach((w, i) => contextParts.push(`[知识${i+1}·${w.kb_title}·${w.title}] ${(w.summary ? w.summary + '\n' : '') + (w.content || '').slice(0, 400)}`));
     // 没有相关日记、问题也不像在问自己 → 走常识兜底
     if (!contextParts.length && !looksPersonal) return answerGeneral();
     const context = contextParts.join('\n\n');
 
     const sources = top.map(s => ({ diary_id: s.diary_id, date: s.date || '', score: Math.round((s.rerankScore ?? s.score) * 1000) / 1000, content: (s.content || '').slice(0, 300) }));
+    // 知识库来源：带 kb_id / page_id，前端用来显示「☕ 咖啡笔记 · 手冲比例」并点开
+    for (const w of wikiTop) sources.push({ kind: 'wiki', kb_id: w.kb_id, kb_title: w.kb_title, page_id: w.id, title: w.title, summary: (w.summary || '').slice(0, 120), score: Math.round(w.score * 1000) / 1000 });
     if (sources.length) io.onSources?.(sources);   // 流式：检索完先把引用发给前端
 
     const [structuredFacts, memoriesText] = await factsPromise;
@@ -2410,6 +2420,28 @@ async function askDiaryCore(env, user, body, ctx, io = {}) {
     console.error('[ask] 失败:', e.message);
     return ({ answer: '抱歉，小麦这会儿有点忙不过来，稍后再试试吧 🙏', sources: [] });
   }
+}
+
+// ===== 一个输入框问全部：跨所有知识库（含人和事）检索页面 =====
+// 只用标题/摘要/已有向量粗排（不额外调 embedding，问题向量和日记检索共用），取前 3 条补正文
+async function searchAllWikiPages(env, uid, qVec, keywords) {
+  const rows = (await env.DB.prepare(
+    `SELECT p.id, p.kb_id, p.title, p.summary, p.vector, k.title AS kb_title
+       FROM wiki_pages p JOIN wiki_knowledge_bases k ON k.id = p.kb_id
+      WHERE p.user_id=? AND p.is_system=0 ORDER BY p.updated_at DESC LIMIT 800`
+  ).bind(uid).all()).results || [];
+  const scored = rows.map((p) => {
+    let v = 0;
+    if (p.vector) { try { v = cosineSimilarity(qVec, jsonToFloat32(p.vector)); } catch {} }
+    const kw = keywordScore((p.title || '') + ' ' + (p.summary || ''), keywords);
+    return { ...p, vector: undefined, score: 0.7 * v + 0.3 * kw, vecScore: v, kw };
+  }).filter((p) => p.vecScore >= VECTOR_MIN_SCORE + 0.05 || p.kw > 0.5)
+    .sort((a, b) => b.score - a.score).slice(0, 3);
+  if (!scored.length) return [];
+  const body = (await env.DB.prepare(`SELECT id, content FROM wiki_pages WHERE id IN (${scored.map(() => '?').join(',')})`)
+    .bind(...scored.map((p) => p.id)).all()).results || [];
+  const byId = Object.fromEntries(body.map((b) => [b.id, b.content || '']));
+  return scored.map((p) => ({ ...p, content: byId[p.id] || '' }));
 }
 
 // ===== buildWikiContractPrompt：输出契约 prompt =====

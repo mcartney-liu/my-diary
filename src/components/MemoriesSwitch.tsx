@@ -13,8 +13,8 @@ export type MemoriesView = "timeline" | "calendar" | "people" | "collections";
 
 const VIEWS: { key: "time" | "people" | "collections"; label: string; path: string; match: MemoriesView[] }[] = [
   { key: "time", label: "按时间", path: "/diaries", match: ["timeline", "calendar"] },
-  { key: "people", label: "人和事", path: "/people", match: ["people"] },
-  { key: "collections", label: "知识库", path: "/collections", match: ["collections"] },
+  // 🧠 人和事 + 知识库合成一个入口：小麦记得的（/people、/collections 都还能直接打开）
+  { key: "people", label: "小麦记得的", path: "/people", match: ["people", "collections"] },
 ];
 
 export function MemoriesHeader({ current, subtitle, children }: { current: MemoriesView; subtitle?: string; children?: ReactNode }) {
@@ -66,7 +66,7 @@ export function MemoriesHeader({ current, subtitle, children }: { current: Memor
 export default function MemoriesSwitch({ current }: { current: MemoriesView }) {
   const nav = useNavigate();
   return (
-    <div className="grid grid-cols-3 p-1 rounded-2xl bg-paper-line/40">
+    <div className={`grid p-1 rounded-2xl bg-paper-line/40 ${VIEWS.length === 2 ? "grid-cols-2" : "grid-cols-3"}`}>
       {VIEWS.map((v) => {
         const on = v.match.includes(current);
         return (

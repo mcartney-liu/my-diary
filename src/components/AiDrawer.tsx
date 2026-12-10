@@ -40,7 +40,7 @@ export default function AiDrawer({ open, onClose }: Props) {
     setLoading(true);
     try {
       const r = await askDiary(question);
-      setMsgs((m) => [...m, { role: "ai", content: r.answer || "（没有回复）", sources: r.sources }]);
+      setMsgs((m) => [...m, { role: "ai", content: r.answer || "（没有回复）", sources: (r.sources || []).filter((s): s is typeof s & { diary_id: string } => !!s.diary_id) }]);
     } catch (e: any) {
       setMsgs((m) => [...m, { role: "ai", content: "抱歉，出了点问题：" + (e?.message || "请求失败") }]);
     } finally {

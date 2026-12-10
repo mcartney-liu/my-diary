@@ -338,18 +338,18 @@ export function listSummaries() {
 }
 
 // AI 日记问答
-export function askDiary(question: string, history?: { role: "user" | "assistant"; content: string }[], web_search = false) {
-  return request<{ answer: string; sources: { diary_id: string; date?: string; score: number; content?: string }[] }>('/api/ai/ask', {
+export function askDiary(question: string, history?: { role: "user" | "assistant"; content: string }[], web_search = false, scope?: "all") {
+  return request<{ answer: string; sources: AskStreamSource[] }>('/api/ai/ask', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ question, history, web_search }),
+    body: JSON.stringify({ question, history, web_search, scope }),
   });
 }
 
 // 小麦日记问答 · 流式版（SSE）
 // 边生成边回调 onDelta；检索到的引用通过 onSources 先到。
 // 返回值 received=true 表示已经收到过内容（调用方据此决定失败时是否还能退回非流式接口）。
-export type AskStreamSource = { diary_id: string; date?: string; score: number; content?: string };
+export type AskStreamSource = { diary_id?: string; date?: string; score: number; content?: string; kind?: "wiki"; kb_id?: string; kb_title?: string; page_id?: string; title?: string; summary?: string };
 export class AskStreamError extends Error {
   received: boolean;
   constructor(message: string, received: boolean) { super(message); this.received = received; }
@@ -360,6 +360,7 @@ export async function askDiaryStream(
   web_search: boolean,
   on: { delta: (text: string) => void; sources?: (s: AskStreamSource[]) => void },
   signal?: AbortSignal,
+  scope?: "all",
 ): Promise<void> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   const token = getToken();
@@ -369,7 +370,7 @@ export async function askDiaryStream(
   try {
     res = await fetch(API_BASE + "/api/ai/ask", {
       method: "POST", headers, signal,
-      body: JSON.stringify({ question, history, web_search, stream: true }),
+      body: JSON.stringify({ question, history, web_search, stream: true, scope }),
     });
   } catch (e: any) {
     throw new AskStreamError(e?.message || "network error", false);
@@ -526,7 +527,23 @@ export type XiaomaiActivityItem = {
 export function xiaomaiActivity(days = 7) {
   return request<{ days: number; items: XiaomaiActivityItem[] }>("/api/xiaomai/activity?days=" + days);
 }
-export interface KbCard { id: string; title: string; description: string; pages: number; pending: number; last_at: number | null }
+export interface KbCard { id: string; title: string; description: string; pages: number; pending: number; week_new?: number; last_at: number | null }
+// 🧠 今天页「这周小麦帮你记住了」
+export interface KbGrowth {
+  people: number; places: number; kb_items: number;
+  new_people: { id: string; title: string; mentions: number }[];
+  new_places: { id: string; title: string }[];
+  kbs: { id: string; title: string; count: number; titles: string[] }[];
+  faded: { id: string; title: string; days: number }[];
+  suggest: { topic: string; diaries: number } | null;
+}
+export function kbGrowth() { return request<KbGrowth>("/api/kb/growth"); }
+// ✍️ 写日记时本地匹配用（人和事 + 知识库条目标题）
+export interface MentionItem { id: string; kb_id: string; kb_title: string; title: string; life: boolean; kind: string; mentions: number; updated_at: number; summary: string }
+export function kbMentionIndex() { return request<{ items: MentionItem[] }>("/api/kb/mention-index"); }
+export function kbSuggestCreate(topic: string) {
+  return request<{ ok: boolean; kb: { id: string; title: string }; added: number }>("/api/kb/suggest-create", { method: "POST", body: JSON.stringify({ topic }) });
+}
 export function kbOverview() {
   return request<{ life: KbCard | null; kbs: KbCard[]; presets?: KbCard[] }>("/api/kb/overview");
 }

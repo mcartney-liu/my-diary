@@ -13,6 +13,7 @@ import {
 import CollectSheet from "./CollectSheet";
 import EmptyState from "./EmptyState";
 import KnowledgeBase from "./KnowledgeBase";
+import KbGrowthCard from "./KbGrowthCard";
 
 // 🧭 知识 —— 上：小麦从日记里自动整理的「我的生活」；下：用户自己的知识库
 // 用户只需要懂三件事：小麦认识了谁、去过哪、发生过什么；认错了可以改名、合并、删掉
@@ -128,9 +129,9 @@ function KnowledgeHub({ view }: { view: "people" | "collections" }) {
 
   return (
     <div className="min-h-screen bg-paper-bg pb-40">
-      <MemoriesHeader current={view} subtitle={view === "people" ? "小麦从日记里记住的人、地方和事" : "你建的知识库：菜谱、读书笔记、收进来的文章……小麦帮你整理好"} />
+      <MemoriesHeader current={view} subtitle={`小麦从日记里记住的人和事${life ? ` · ${life.pages} 条` : ""}，还有你自己的知识库`} />
       <main className="max-w-2xl mx-auto px-4 pt-3 space-y-6">
-        {view === "people" && (<>
+        {(<>
         {/* 🌾 我的生活 */}
         {recent && (recent.created.length > 0 || recent.updated.length > 0) && (
           <section className="rounded-2xl bg-gradient-to-br from-amber-50 to-paper-card border border-amber-100 px-4 py-3">
@@ -170,7 +171,9 @@ function KnowledgeHub({ view }: { view: "people" | "collections" }) {
 
         </>)}
 
-        {view === "collections" && (<>
+        {(<>
+        {/* 小麦建议建的库（某个话题写够 5 篇）+ 好久没写到的人 */}
+        <KbGrowthCard suggestOnly />
         {/* 📚 我的知识库 */}
         <section>
           <div className="flex items-center justify-between mb-2 px-1">
@@ -204,7 +207,7 @@ function KnowledgeHub({ view }: { view: "people" | "collections" }) {
                   {k.description && <div className="text-[11px] text-paper-ink2 mt-0.5 line-clamp-2 min-h-[2.2em]">{kbDescText(k.description)}</div>}
                   <div className="mt-2 flex items-center justify-between text-[11px] text-paper-ink3">
                     <span><b className="text-paper-ink text-sm">{k.pages}</b> 页</span>
-                    <span>{k.pending ? `⏳ ${k.pending} 份整理中` : ago(k.last_at)}</span>
+                    <span>{k.pending ? `⏳ ${k.pending} 份整理中` : k.week_new ? <b className="text-paper-accent">本周 +{k.week_new}</b> : ago(k.last_at)}</span>
                   </div>
                 </button>
               ))}

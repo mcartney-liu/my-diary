@@ -30,7 +30,7 @@ function fmtMD(d?: string) {
   return m && dd ? `${m}月${dd}日` : d;
 }
 
-interface DiarySource { diary_id: string; date?: string; score: number; content?: string; }
+interface DiarySource { diary_id?: string; date?: string; score: number; content?: string; kind?: "wiki"; kb_id?: string; kb_title?: string; page_id?: string; title?: string; summary?: string; }
 interface WikiSource { page_id: string; title: string; summary: string; score: number; }
 
 interface Msg {
@@ -623,7 +623,7 @@ export default function AiChatView() {
           if (!raf) raf = requestAnimationFrame(flush);
         },
         sources: (src) => patch((m) => ({ ...m, sources: src })),
-      }, ctrl.signal);
+      }, ctrl.signal, "all");
       if (raf) cancelAnimationFrame(raf);
       flush();
       patch((m) => { const { _k, ...rest } = m as any; return { ...rest, streaming: false }; });
@@ -642,7 +642,7 @@ export default function AiChatView() {
       }
       // 一个字都没收到 → 退回原来的非流式接口
       try {
-        const res = await askDiary(question, recent, diaryWebSearch);
+        const res = await askDiary(question, recent, diaryWebSearch, "all");
         patch((m) => { const { _k, ...rest } = m as any; return { ...rest, streaming: false, content: res.answer, sources: res.sources || [] }; });
       } catch (e2: any) {
         patch((m) => { const { _k, ...rest } = m as any; return { ...rest, streaming: false, content: "抱歉，出了点问题：" + (e2?.message || "请求失败") }; });
@@ -955,42 +955,23 @@ export default function AiChatView() {
           >
             🕘 历史
           </button>}
-          {/* 问日记 / 问知识库 */}
-          <div className="grid grid-cols-2 p-0.5 rounded-full bg-paper-line/40 shrink-0">
-            <button
-              onClick={() => setSourceTypeForActive("diary")}
-              className={`h-7 px-3 text-xs rounded-full transition ${
-                activeType === "diary" ? "bg-paper-card text-paper-ink font-medium shadow-sm" : "text-paper-ink2 hover:text-paper-ink"
-              }`}
-            >
-              问日记
-            </button>
-            <button
-              onClick={() => setSourceTypeForActive("wiki")}
-              className={`h-7 px-3 text-xs rounded-full transition ${
-                activeType === "wiki" ? "bg-paper-card text-paper-ink font-medium shadow-sm" : "text-paper-ink2 hover:text-paper-ink"
-              }`}
-            >
-              问知识库
-            </button>
-          </div>
-          {/* 知识库模式：KB 下拉 —— 永远不空 */}
-          {activeType === "wiki" && (
-            <select
-              value={active?.kb_id || "__none__"}
-              onChange={(e) => {
-                const v = e.target.value;
-                if (v && v !== "__none__") { setKbForActive(v); }
-              }}
-              className="h-7 text-xs border border-paper-line/70 bg-paper-card rounded-full px-2 text-paper-ink2 min-w-0 max-w-[140px] focus:outline-none focus:border-paper-ink"
-              title="选择知识库"
-            >
-              <option value="__none__" disabled>选知识库…</option>
-              {kbs.map((kb) => (
-                <option key={kb.id} value={kb.id}>{kb.title}</option>
-              ))}
-            </select>
-          )}
+          {/* 🧠 一个输入框问全部：默认日记 + 人和事 + 全部知识库一起找；想限定时「只问 ▾」选一个库 */}
+          <select
+            value={activeType === "wiki" ? (active?.kb_id || "__none__") : "__all__"}
+            onChange={(e) => {
+              const v = e.target.value;
+              if (v === "__all__") setSourceTypeForActive("diary");
+              else if (v && v !== "__none__") { if (activeType !== "wiki") setSourceTypeForActive("wiki"); setKbForActive(v); }
+            }}
+            className={`h-8 text-xs border rounded-full px-3 min-w-0 max-w-[200px] focus:outline-none transition ${activeType === "wiki" ? "border-paper-accent/60 bg-paper-accent/10 text-paper-accent" : "border-paper-line/70 bg-paper-card text-paper-ink2"}`}
+            title="在哪里找"
+          >
+            <option value="__all__">🔍 全部：日记 + 知识库</option>
+            {activeType === "wiki" && !active?.kb_id && <option value="__none__" disabled>只问…</option>}
+            {kbs.map((kb) => (
+              <option key={kb.id} value={kb.id}>只问 {kb.title}</option>
+            ))}
+          </select>
         </div>
         <button
           onClick={newChat}
@@ -1111,7 +1092,7 @@ export default function AiChatView() {
               {m.sources?.length ? (
                 <div className="mt-2 pt-2 border-t border-paper-line/60 space-y-1.5">
                   <div className="text-[11px] text-paper-ink3">
-                    {m.source_type === "wiki" ? `来自 ${m.sources.length} 个知识页面` : `来自 ${m.sources.length} 篇日记`}
+                    {m.source_type === "wiki" ? `来自 ${m.sources.length} 个知识页面` : (() => { const w = (m.sources as DiarySource[]).filter((x) => x.kind === "wiki").length; const d = m.sources.length - w; return [d ? `${d} 篇日记` : "", w ? `${w} 条知识` : ""].filter(Boolean).join(" + ").replace(/^/, "来自 "); })()}
                   </div>
                   {m.source_type === "wiki"
                     ? // WikiSource 渲染（可点击跳转知识库页面）
@@ -1130,7 +1111,20 @@ export default function AiChatView() {
                         </button>
                       ))
                     : // DiarySource 渲染
-                      (m.sources as DiarySource[]).map((s, i) => (
+                      (m.sources as DiarySource[]).map((s, i) => s.kind === "wiki" ? (
+                        <button
+                          key={i}
+                          type="button"
+                          onClick={() => s.kb_id && s.page_id && openWikiPage(s.kb_id, s.page_id)}
+                          className="w-full text-left rounded-xl border border-paper-line/60 bg-paper-surface/60 px-3 py-2 hover:bg-paper-surface hover:border-paper-accent/40 transition"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="text-paper-accent font-medium truncate">📚 {(s.kb_title || "知识库").replace(/^\p{Extended_Pictographic}\s*/u, "")} · {s.title}</span>
+                            <span className="text-paper-ink3 shrink-0">打开 ›</span>
+                          </div>
+                          {s.summary && <div className="mt-0.5 text-[11px] leading-relaxed text-paper-ink2 line-clamp-2">{s.summary}</div>}
+                        </button>
+                      ) : (
                         <button
                           key={i}
                           type="button"
@@ -1293,7 +1287,7 @@ export default function AiChatView() {
             placeholder={
               activeType === "wiki"
                 ? (activeKb ? `问问「${activeKb.title}」…` : "先在上面选一个知识库")
-                : "问问小麦，比如：上周我去哪了？"
+                : "问日记、问知识库，都在这里～比如：上次见小林是哪天？"
             }
             className="flex-1 min-w-0 bg-transparent text-sm text-paper-ink placeholder:text-paper-ink3 outline-none py-1.5"
           />

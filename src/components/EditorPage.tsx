@@ -23,6 +23,7 @@ import MiniAiBubble from "./MiniAiBubble";
 import Xiaomai from "./Xiaomai";
 import { useHint } from "./useOnce";
 import { useIsPc } from "../layoutMode";
+import MentionHints from "./MentionHints";
 import { wheatShower } from "../celebrate";
 import {
   DndContext,
@@ -3514,6 +3515,11 @@ export default function EditorPage({ initialDiary, initialDate, initialTemplateI
             >×</button>
           </div>
         </div>
+      )}
+
+      {/* 🧠 写的时候提到认识的人 / 知识库里的东西 → 小麦想起了这些（本地匹配，不调 AI） */}
+      {!aiBubbleOpen && !keyboardOffset && !(idleHint && PROMPT_TEMPLATES.has(templateId || "diary") && !aiHintDismissed) && (
+        <MentionHints blocks={blocks} title={title} bottom={isPc ? 84 : 76} />
       )}
 
       {/* 小麦 AI 辅助 — 面板浮在工具栏上方 */}

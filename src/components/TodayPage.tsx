@@ -16,6 +16,7 @@ import BottomDock from "./BottomDock";
 import { useIsPc } from "../layoutMode";
 import NewsDetailSheet from "./NewsDetailSheet";
 import XiaomaiActivityCard from "./XiaomaiActivityCard";
+import KbGrowthCard from "./KbGrowthCard";
 import { CHANNEL_META, ALL_CHANNELS, NEWS_TAG_STYLE, openEditorWith, newsTime, readNewsLocal, fetchNews, prefetchNews, refreshedText } from "../newsMeta";
 import SafeImg from "./SafeImg";
 import Modal from "./Modal";
@@ -653,6 +654,8 @@ export default function TodayPage({ diaries }: Props) {
         </div>
         <aside className={`space-y-4 min-w-0 ${isPc ? "sticky top-4" : ""}`}>
         {/* 🌾 小麦这几天帮你做了什么：新认识、整理好、收藏、记住了、里程碑……（没有动态就不显示） */}
+        {/* 🧠 这周小麦帮你记住了（人和事 / 知识库的成长）+ 自动建库建议 */}
+        {!isNewUser && <KbGrowthCard />}
         {!isNewUser && <XiaomaiActivityCard />}
 
         {/* 📰 今日看点：默认 3 条，「换一批」看别的；按兴趣 / 心情 / 不感兴趣挑；心情不好时默认收起 */}

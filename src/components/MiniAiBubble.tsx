@@ -66,7 +66,7 @@ export default function MiniAiBubble({ open, onOpenChange, diaryBlocks, moodId, 
       setMsgs((m) => [...m, {
         role: "ai",
         content: r.answer || "（没有回复）",
-        sources: r.sources,
+        sources: (r.sources || []).filter((s): s is typeof s & { diary_id: string } => !!s.diary_id),
         canAppend: true,
       }]);
     } catch (e: any) {
