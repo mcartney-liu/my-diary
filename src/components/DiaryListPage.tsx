@@ -82,6 +82,7 @@ export default function DiaryListPage({ diaries }: Props) {
   // 电脑版：左边列表，右边直接看选中的那篇（点「编辑」才进编辑器）
   const isPc = useIsPc();
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [showFilters, setShowFilters] = useState(false);
   const [search, setSearch] = useState("");
   const [moodFilter, setMoodFilter] = useState<string | null>(null);
   const [templateFilter, setTemplateFilter] = useState<string | null>(null);
@@ -193,7 +194,18 @@ export default function DiaryListPage({ diaries }: Props) {
           )}
         </div>
 
-        {/* 筛选：心情 / 类型 各一行，左边带标题；每项显示篇数，没有的不显示 */}
+        {/* 筛选：电脑版默认折叠成「筛选 ▾」（有筛选时显示数量），手机版照常展开 */}
+        {isPc && (
+          <div className="mt-2.5 flex items-center gap-2">
+            <button type="button" onClick={() => setShowFilters((v) => !v)}
+              className={`h-8 px-3 rounded-full text-xs border transition inline-flex items-center gap-1 ${hasFilter ? "bg-paper-ink text-paper-bg border-paper-ink" : "bg-paper-card border-paper-line/70 text-paper-ink2 hover:text-paper-ink"}`}>
+              筛选{hasFilter ? ` · ${[moodFilter, templateFilter, mediaFilter === "with-media" ? 1 : null].filter(Boolean).length}` : ""} {showFilters ? "▴" : "▾"}
+            </button>
+            {hasFilter && !showFilters && <span className="text-xs text-paper-ink2 truncate">{filterLabel}</span>}
+            {hasFilter && <button type="button" onClick={clearFilters} className="text-xs text-paper-accent">清除</button>}
+          </div>
+        )}
+        {(!isPc || showFilters) && (
         <div className="mt-2.5 space-y-1.5">
           <div className="flex items-center gap-2">
             <span className="shrink-0 w-8 text-[11px] text-paper-ink3">心情</span>
@@ -248,6 +260,7 @@ export default function DiaryListPage({ diaries }: Props) {
             </div>
           </div>
         </div>
+        )}
       </MemoriesHeader>
 
       {/* 日记列表 */}
