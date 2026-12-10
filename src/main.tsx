@@ -4,6 +4,10 @@ import App from "./App";
 import { AuthProvider } from "./AuthContext";
 import { installKeyboardSafeFocus } from "./keyboardSafeFocus";
 import "./index.css";
+import { applyLayout } from "./layoutMode";
+
+// 🖥️ 电脑版 / 手机版布局：启动时先定好，避免首屏跳一下
+applyLayout();
 
 // 🖋️ 启动时立即恢复用户选择的字体（避免首屏闪烁）
 // ⚠️ 必须同时设 html 和 body — Tailwind preflight 会给 html 注入 PingFang SC 覆盖手写字体

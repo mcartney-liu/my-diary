@@ -10,6 +10,7 @@ import PaperLibrary from "./PaperLibrary";
 import WikiTemplatesView from "./WikiTemplatesView";
 import Captcha from "./Captcha";
 import BottomDock from "./BottomDock";
+import { useLayoutSetting, LAYOUT_LABEL, type LayoutSetting } from "../layoutMode";
 
 interface MemoryItem { id: number; type: string; content: string; confidence: number; status: string; created_at: string; }
 
@@ -43,6 +44,7 @@ function getAvatarImg(key?: string): string | null {
 }
 
 export default function ProfilePage() {
+  const [layout, setLayout] = useLayoutSetting();
   const nav = useNavigate();
   const auth = useAuth();
   // 🔑 首帧优先用缓存：有上一份资料就直接渲染，不再整页「加载中...」
@@ -370,6 +372,21 @@ export default function ProfilePage() {
                     </span>
                     <span className="text-paper-ink3">›</span>
                   </button>
+                  {/* 🖥️ 界面布局：自动 / 电脑版 / 手机版（存本机） */}
+                  <div className="w-full flex items-center gap-3 px-4 py-3 text-sm text-paper-ink">
+                    <span>🖥️</span>
+                    <span className="flex-1 text-left">界面布局</span>
+                    <div className="flex p-0.5 rounded-full bg-paper-line/40">
+                      {(["auto", "pc", "mobile"] as LayoutSetting[]).map((k) => (
+                        <button
+                          key={k}
+                          type="button"
+                          onClick={() => setLayout(k)}
+                          className={`h-6 px-2 rounded-full text-xs transition ${layout === k ? "bg-paper-card text-paper-ink font-medium shadow-sm" : "text-paper-ink2"}`}
+                        >{LAYOUT_LABEL[k]}</button>
+                      ))}
+                    </div>
+                  </div>
                   <button
                     onClick={() => { setShowSettings(false); setShowThemeModal(true); }}
                     className="w-full flex items-center gap-3 px-4 py-3 text-sm text-paper-ink hover:bg-paper-surface transition"

@@ -13,11 +13,13 @@ import LifeLinks from "./LifeLinks";
 import Xiaomai, { moodFor } from "./Xiaomai";
 import { useHint } from "./useOnce";
 import BottomDock from "./BottomDock";
+import { useIsPc } from "../layoutMode";
 import NewsDetailSheet from "./NewsDetailSheet";
 import XiaomaiActivityCard from "./XiaomaiActivityCard";
 import { CHANNEL_META, ALL_CHANNELS, NEWS_TAG_STYLE, openEditorWith, newsTime, readNewsLocal, fetchNews, prefetchNews, refreshedText } from "../newsMeta";
 import SafeImg from "./SafeImg";
 import Modal from "./Modal";
+import WriteSheet from "./WriteSheet";
 import OnboardingWizard from "./OnboardingWizard";
 import FeatureTour, { hasSeenTour, markTourSeen, type TourStep } from "./FeatureTour";
 
@@ -166,6 +168,10 @@ function XiaomaiReply({ diary }: { diary: Diary }) {
 }
 
 export default function TodayPage({ diaries }: Props) {
+  // 电脑版：左边写和记、右边小麦动态 + 今日灵感
+  const isPc = useIsPc();
+  // ✍️「写一篇」先选模板（常用 / 我的 / 全部，或者说一句让小麦选）
+  const [writeOpen, setWriteOpen] = useState(false);
   const nav = useNavigate();
   const now = new Date();
   const today = fmtDate(now);
@@ -424,7 +430,7 @@ export default function TodayPage({ diaries }: Props) {
       <header className={`relative overflow-hidden bg-gradient-to-br ${sky.grad} header-safe`}>
         <Particles kind={sky.weather} />
         <span aria-hidden className={`absolute right-5 top-3 text-5xl opacity-80 ${sky.night ? "" : "drop-shadow-sm"}`}>{sky.deco}</span>
-        <div className="relative max-w-xl mx-auto px-4 pt-6 pb-5">
+        <div className={`relative mx-auto pt-6 pb-5 ${isPc ? "max-w-5xl px-6" : "max-w-xl px-4"}`}>
           <p className={`text-xs ${sky.night ? "text-white/80" : "text-paper-ink2"}`}>{greet}{name}</p>
           <h1 className={`text-[30px] font-bold leading-tight tracking-wide ${sky.night ? "text-white" : "text-paper-ink"}`}>
             {now.getMonth() + 1}月{now.getDate()}日
@@ -445,7 +451,8 @@ export default function TodayPage({ diaries }: Props) {
         </div>
       </header>
 
-      <main className="max-w-xl mx-auto px-4 pt-5 space-y-4">
+      <main className={isPc ? "max-w-5xl mx-auto px-6 pt-5 grid grid-cols-[minmax(0,1fr)_340px] gap-5 items-start" : "max-w-xl mx-auto px-4 pt-5 space-y-4"}>
+        <div className="space-y-4 min-w-0">
         {/* 🌱 新用户：第一次打开只看到这些——小麦的欢迎 + 写第一篇（其余卡片写了以后再陆续出现） */}
         {isNewUser && (
           <section className="rounded-3xl bg-gradient-to-br from-amber-50 to-paper-card border border-amber-100 shadow-card px-5 py-5">
@@ -498,7 +505,7 @@ export default function TodayPage({ diaries }: Props) {
 
         {/* 写入口：最显眼（新用户用上面欢迎卡里的「写第一篇」，这里先不重复） */}
         {!isNewUser && <section id={isNewUser ? undefined : "tour-today-write"} className="rounded-3xl border border-paper-line/70 shadow-card overflow-hidden bg-gradient-to-br from-[#fffaf0] via-paper-card to-[#fdf3e3]">
-          <button type="button" onClick={() => nav("/editor")} className="w-full text-left px-5 pt-5 pb-4 group">
+          <button type="button" onClick={() => setWriteOpen(true)} className="w-full text-left px-5 pt-5 pb-4 group">
             <div className="flex items-center justify-between gap-3">
               <div>
                 <div className="text-lg font-semibold text-paper-ink">{todayDiaries.length ? "还想再记点什么？" : "今天想记点什么？"}</div>
@@ -643,6 +650,8 @@ export default function TodayPage({ diaries }: Props) {
 
         {/* 「这一周」已搬到「回忆 → 按时间」最上面（信息架构第 2 批） */}
 
+        </div>
+        <aside className={`space-y-4 min-w-0 ${isPc ? "sticky top-4" : ""}`}>
         {/* 🌾 小麦这几天帮你做了什么：新认识、整理好、收藏、记住了、里程碑……（没有动态就不显示） */}
         {!isNewUser && <XiaomaiActivityCard />}
 
@@ -785,9 +794,11 @@ export default function TodayPage({ diaries }: Props) {
             </div>
           </button>
         )}
+        </aside>
       </main>
 
       <BottomDock active="home" />
+      <WriteSheet open={writeOpen} onClose={() => setWriteOpen(false)} diaries={diaries} />
 
       {/* 频道广场：勾选想在今天页看到的频道（存在本机） */}
       <Modal open={showPlaza} onClose={() => setShowPlaza(false)} size="sm" title="频道广场" scrollable>

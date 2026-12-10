@@ -982,3 +982,11 @@ html {
   .modal-sheet { max-width: 100% !important; border-radius: 1.25rem 1.25rem 0 0 !important; animation: sheet-up .25s cubic-bezier(.2,.8,.2,1) both !important;
     padding-bottom: env(safe-area-inset-bottom); max-height: 88vh !important; }
 }
+
+
+/* ============================================================
+   🖥️ 电脑版布局（html[data-layout="pc"]，见 src/layoutMode.ts）
+   底栏变成左侧竖向浮动胶囊；有导航的页面整体右移给它让位，底部不再留底栏空间
+   ============================================================ */
+html[data-layout="pc"] body:has(nav[aria-label="主导航"]) #root { padding-left: 112px; }
+html[data-layout="pc"] .dock-space { padding-bottom: 1.25rem; }

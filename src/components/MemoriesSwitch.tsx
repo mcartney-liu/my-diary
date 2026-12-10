@@ -1,6 +1,8 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { Plus } from "lucide-react";
+import WriteSheet from "./WriteSheet";
+import { useIsPc } from "../layoutMode";
 
 // 「回忆」三个视图共用的头部：标题 + 写日记按钮 + 视图切换（信息架构第 2 批）
 //   按时间：时间线 / 月历合在一起，里面再切「列表 / 月历」（这一周放在最上面）
@@ -17,10 +19,13 @@ const VIEWS: { key: "time" | "people" | "collections"; label: string; path: stri
 
 export function MemoriesHeader({ current, subtitle, children }: { current: MemoriesView; subtitle?: string; children?: ReactNode }) {
   const nav = useNavigate();
+  const isPc = useIsPc();
+  const [writeOpen, setWriteOpen] = useState(false);
   const isTime = current === "timeline" || current === "calendar";
   return (
     <header className="sticky top-0 z-30 bg-paper-bg/90 backdrop-blur-md header-safe">
-      <div className="max-w-2xl mx-auto px-4 pt-4 pb-3">
+      <WriteSheet open={writeOpen} onClose={() => setWriteOpen(false)} />
+      <div className={`mx-auto pt-4 pb-3 ${isPc && current === "timeline" ? "max-w-6xl px-6" : "max-w-2xl px-4"}`}>
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
             <h1 className="text-[26px] font-bold text-paper-ink leading-tight tracking-wide">回忆</h1>
@@ -28,7 +33,7 @@ export function MemoriesHeader({ current, subtitle, children }: { current: Memor
           </div>
           <button
             type="button"
-            onClick={() => nav("/editor")}
+            onClick={() => setWriteOpen(true)}
             aria-label="写新日记"
             title="写新日记"
             className="shrink-0 w-10 h-10 rounded-full bg-paper-accent text-white flex items-center justify-center shadow-md hover:opacity-90 active:scale-95 transition"

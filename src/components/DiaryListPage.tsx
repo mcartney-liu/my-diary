@@ -9,6 +9,8 @@ import { MemoriesHeader } from "./MemoriesSwitch";
 import LifeLinks from "./LifeLinks";
 import EmptyState from "./EmptyState";
 import WeekStrip from "./WeekStrip";
+import DiaryPreview from "./DiaryPreview";
+import { useIsPc } from "../layoutMode";
 
 interface Props {
   diaries: Diary[];
@@ -77,6 +79,9 @@ function groupByDate(diaries: Diary[]): { date: string; items: Diary[] }[] {
 
 export default function DiaryListPage({ diaries }: Props) {
   const nav = useNavigate();
+  // 电脑版：左边列表，右边直接看选中的那篇（点「编辑」才进编辑器）
+  const isPc = useIsPc();
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [moodFilter, setMoodFilter] = useState<string | null>(null);
   const [templateFilter, setTemplateFilter] = useState<string | null>(null);
@@ -246,7 +251,8 @@ export default function DiaryListPage({ diaries }: Props) {
       </MemoriesHeader>
 
       {/* 日记列表 */}
-      <div className="max-w-2xl mx-auto px-4 pt-3 space-y-5">
+      <div className={isPc ? "max-w-6xl mx-auto px-6 pt-3 grid grid-cols-[minmax(0,420px)_minmax(0,1fr)] gap-5 items-start" : ""}>
+      <div className={isPc ? "min-w-0 space-y-5 pb-10" : "max-w-2xl mx-auto px-4 pt-3 space-y-5"}>
         {/* 📅 这一周（从今天页搬来）：筛选 / 搜索时不显示 */}
         {!hasFilter && <WeekStrip diaries={diaries} />}
         {hasFilter && (
@@ -276,8 +282,9 @@ export default function DiaryListPage({ diaries }: Props) {
                   return (
                     <button
                       key={d.id}
-                      onClick={() => nav(`/editor/${d.id}`)}
-                      className="w-full text-left p-4 card hover:shadow-cardHover transition active:scale-[0.99]"
+                      onClick={() => (isPc ? setSelectedId(d.id) : nav(`/editor/${d.id}`))}
+                      onDoubleClick={() => isPc && nav(`/editor/${d.id}`)}
+                      className={`w-full text-left p-4 card hover:shadow-cardHover transition active:scale-[0.99] ${isPc && (selectedId ?? filtered[0]?.id) === d.id ? "!border-paper-accent ring-2 ring-paper-accent/20" : ""}`}
                     >
                       {/* 头部：心情 + 日期 + 时间 + 箭头 */}
                       <div className="flex items-center justify-between mb-2">
@@ -361,6 +368,12 @@ export default function DiaryListPage({ diaries }: Props) {
             </section>
           ))
         )}
+      </div>
+      {isPc && (
+        <div className="sticky top-4 min-w-0">
+          <DiaryPreview diary={filtered.find((x) => x.id === (selectedId ?? filtered[0]?.id)) ?? null} />
+        </div>
+      )}
       </div>
 
       {/* Tab 页：底栏常驻 */}

@@ -1,7 +1,8 @@
 import { useNavigate } from "react-router-dom";
-import { User, BookHeart, MessageCircleHeart, Sun } from "lucide-react";
+import { User, BookHeart, MessageCircleHeart, Sun, Monitor, Smartphone } from "lucide-react";
 import { peek } from "../dataCache";
 import VoiceQuickEntry from "./VoiceQuickEntry";
+import { useIsPc, setLayoutSetting } from "../layoutMode";
 
 export type DockTab = "home" | "memories" | "xiaomai" | "profile";
 
@@ -29,6 +30,9 @@ export default function BottomDock({
   avatarKey?: string | null;
 }) {
   const nav = useNavigate();
+  // 电脑版：同一个浮动胶囊竖过来，贴在左边中间
+  const isPc = useIsPc();
+  const wide = typeof window !== "undefined" && window.innerWidth >= 1024;
   // 头像没显式传时，从缓存里取（各页不必各自维护一份 avatar state，图标保持一致）
   const shownAvatar = avatarKey ?? (peek<any>("profile")?.user?.avatar ?? null);
   const showXiaomaiDot = active !== "xiaomai" && (() => {
@@ -36,7 +40,7 @@ export default function BottomDock({
   })();
 
   const itemCls = (tab: DockTab) =>
-    `flex flex-col items-center justify-center h-10 text-[10px] font-medium transition-colors active:scale-95 px-2 rounded-full shrink-0 whitespace-nowrap min-w-[44px] ${
+    `flex flex-col items-center justify-center ${isPc ? "h-14 w-16 gap-1 text-[11px]" : "h-10"} text-[10px] font-medium transition-colors active:scale-95 px-2 rounded-full shrink-0 whitespace-nowrap min-w-[44px] ${
       active === tab
         ? "text-paper-ink bg-paper-line/40"
         : "text-paper-ink2 hover:text-paper-ink hover:bg-paper-line/40"
@@ -52,9 +56,9 @@ export default function BottomDock({
   return (
     <nav
       aria-label="主导航"
-      className="fixed dock-safe left-1/2 -translate-x-1/2 z-40 rounded-full bg-paper-surface/90 backdrop-blur-md border border-paper-line/80 px-2 py-1.5 shadow-lg shadow-paper-ink/5 max-w-[calc(100vw-1rem)]"
+      className={`fixed z-40 rounded-full ${isPc ? "left-5 top-1/2 -translate-y-1/2" : "dock-safe left-1/2 -translate-x-1/2"} bg-paper-surface/90 backdrop-blur-md border border-paper-line/80 px-2 py-1.5 shadow-lg shadow-paper-ink/5 max-w-[calc(100vw-1rem)]`}
     >
-      <div className="flex items-center gap-1.5">
+      <div className={`flex items-center ${isPc ? "flex-col gap-2 py-1" : "gap-1.5"}`}>
         {/* 今天（首页）*/}
         <button
           id="tour-dock-home"
@@ -122,6 +126,19 @@ export default function BottomDock({
           )}
           <span className="leading-none mt-0.5">我的</span>
         </button>
+
+        {/* 🖥️/📱 宽屏上可以一键切换电脑版 / 手机版（也可以在「我的 → 设置」里改） */}
+        {wide && (
+          <button
+            type="button"
+            onClick={() => setLayoutSetting(isPc ? "mobile" : "pc")}
+            title={isPc ? "切到手机版" : "切到电脑版"}
+            aria-label={isPc ? "切到手机版" : "切到电脑版"}
+            className={`flex items-center justify-center rounded-full text-paper-ink3 hover:text-paper-ink hover:bg-paper-line/40 transition shrink-0 ${isPc ? "w-9 h-9 mt-1 border-t border-paper-line/60 rounded-none pt-2" : "w-8 h-8"}`}
+          >
+            {isPc ? <Smartphone className="w-4 h-4" /> : <Monitor className="w-4 h-4" />}
+          </button>
+        )}
       </div>
     </nav>
   );

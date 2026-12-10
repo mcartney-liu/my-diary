@@ -10,6 +10,7 @@ import { useAuth } from "../AuthContext";
 import { listMemory, lifeOverview, getToken, kbDescText, type LifeItem } from "../api";
 import { cachedGet, peek } from "../dataCache";
 import Xiaomai, { moodFor } from "./Xiaomai";
+import { useIsPc } from "../layoutMode";
 
 // 回答用 Markdown 渲染（原来是纯文本，**加粗**、- 列表 会原样露出来）
 const MD_COMPONENTS = {
@@ -185,6 +186,7 @@ function UserAvatar() {
 }
 
 export default function AiChatView() {
+  const isPc = useIsPc();
   const { user } = useAuth();
   const userId = user?.id || "anon";
   const keys = useMemo(() => storageKeys(userId), [userId]);
@@ -914,18 +916,45 @@ export default function AiChatView() {
     return [`「${name}」里都有什么？`, "最近收进来的是什么？", "帮我总结一下重点"];
   }, [active?.msgs, activeKb?.title]);
 
+  const historyRows = (() => {
+              // 所有会话按最近使用排序，每条带来源标签（日记 / 哪个知识库），不用先切模式才能找到
+              const list = sessions
+                .filter((s) => s.msgs.length > 0)
+                .sort((a, b) => ((b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt)));
+              if (!list.length) return <div className="px-4 py-8 text-center text-xs text-paper-ink3">还没有对话</div>;
+              return list.map((s) => {
+                const kb = s.kb_id ? kbs.find((k) => k.id === s.kb_id) : null;
+                const src = (s.source_type || "diary") === "wiki"
+                  ? (kb ? (/^\p{Extended_Pictographic}/u.test(kb.title) ? kb.title : `📚 ${kb.title}`) : "📚 知识库")
+                  : "📖 日记";
+                return <SessionRow key={s.id} s={s} activeId={activeId} onSwitch={switchSession} onDelete={deleteSession} source={src} />;
+              });
+            })();
+  const historyCount = sessions.filter((s) => s.msgs.length > 0).length;
+
   return (
-    <section className="flex flex-col relative h-full min-h-0">
+    <section className={isPc ? "flex h-full min-h-0 gap-4 px-4 py-3" : "flex flex-col relative h-full min-h-0"}>
+      {/* 🖥️ 电脑版：历史对话常驻在左栏 */}
+      {isPc && (
+        <aside className="card w-60 shrink-0 flex flex-col min-h-0 overflow-hidden">
+          <div className="px-4 pt-3 pb-2 flex items-center justify-between">
+            <span className="section-label">历史对话（{historyCount}）</span>
+            <button onClick={newChat} className="text-xs text-paper-accent hover:underline">＋ 新对话</button>
+          </div>
+          <div className="flex-1 overflow-y-auto pb-2">{historyRows}</div>
+        </aside>
+      )}
+      <div className={isPc ? "card flex-1 min-w-0 flex flex-col relative min-h-0 overflow-hidden" : "contents"}>
       {/* 顶部操作栏 */}
       <div className="flex items-center justify-between px-4 py-2.5 gap-2">
         <div className="flex items-center gap-2 flex-1 min-w-0">
-          <button
+          {!isPc && <button
             onClick={() => setShowHistory((v) => !v)}
             className={`h-8 px-3 rounded-full text-xs border transition active:scale-95 shrink-0 ${showHistory ? "bg-paper-ink text-paper-bg border-paper-ink" : "bg-paper-card text-paper-ink2 border-paper-line/70 hover:text-paper-ink"}`}
             title="历史对话"
           >
             🕘 历史
-          </button>
+          </button>}
           {/* 问日记 / 问知识库 */}
           <div className="grid grid-cols-2 p-0.5 rounded-full bg-paper-line/40 shrink-0">
             <button
@@ -973,27 +1002,14 @@ export default function AiChatView() {
       </div>
 
       {/* 历史会话抽屉 —— 按当前模式过滤 */}
-      {showHistory && (
+      {showHistory && !isPc && (
         <div className="absolute top-[48px] left-0 right-0 bottom-0 z-10 bg-paper-bg/95 backdrop-blur-sm flex flex-col border-r border-paper-line">
           <div className="px-4 py-3 border-b border-paper-line text-xs text-paper-ink2 flex items-center justify-between">
             <span>全部对话（{sessions.filter((s) => s.msgs.length > 0).length}）</span>
             <button onClick={() => setShowHistory(false)} className="hover:text-paper-ink">✕</button>
           </div>
           <div className="flex-1 overflow-y-auto py-2">
-            {(() => {
-              // 所有会话按最近使用排序，每条带来源标签（日记 / 哪个知识库），不用先切模式才能找到
-              const list = sessions
-                .filter((s) => s.msgs.length > 0)
-                .sort((a, b) => ((b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt)));
-              if (!list.length) return <div className="px-4 py-8 text-center text-xs text-paper-ink3">还没有对话</div>;
-              return list.map((s) => {
-                const kb = s.kb_id ? kbs.find((k) => k.id === s.kb_id) : null;
-                const src = (s.source_type || "diary") === "wiki"
-                  ? (kb ? (/^\p{Extended_Pictographic}/u.test(kb.title) ? kb.title : `📚 ${kb.title}`) : "📚 知识库")
-                  : "📖 日记";
-                return <SessionRow key={s.id} s={s} activeId={activeId} onSwitch={switchSession} onDelete={deleteSession} source={src} />;
-              });
-            })()}
+            {historyRows}
           </div>
         </div>
       )}
@@ -1337,6 +1353,7 @@ export default function AiChatView() {
           </div>
         )}
       </Modal>
+      </div>
     </section>
   );
 }
