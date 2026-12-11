@@ -23,9 +23,9 @@ export function MemoriesHeader({ current, subtitle, children }: { current: Memor
   const [writeOpen, setWriteOpen] = useState(false);
   const isTime = current === "timeline" || current === "calendar";
   return (
-    <header className={`${isPc && current === "timeline" ? "relative" : "sticky top-0"} z-30 bg-paper-bg/90 backdrop-blur-md header-safe`}>
+    <header className={`${isPc && (current === "timeline" || current === "calendar") ? "relative" : "sticky top-0"} z-30 bg-paper-bg/90 backdrop-blur-md header-safe`}>
       <WriteSheet open={writeOpen} onClose={() => setWriteOpen(false)} />
-      <div className={`mx-auto pt-4 pb-3 ${isPc && current === "timeline" ? "max-w-6xl px-6" : "max-w-2xl px-4"}`}>
+      <div className={`mx-auto pt-4 pb-3 ${isPc && (current === "timeline" || current === "calendar") ? "max-w-6xl px-6" : "max-w-2xl px-4"}`}>
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
             <h1 className="text-[26px] font-bold text-paper-ink leading-tight tracking-wide">回忆</h1>
@@ -45,14 +45,19 @@ export function MemoriesHeader({ current, subtitle, children }: { current: Memor
         {/* 按时间：列表 / 月历 两种看法 */}
         {isTime && (
           <div className="mt-2 flex justify-end">
-            <div className="inline-flex p-0.5 rounded-full bg-paper-line/40 text-[11px]">
-              {([["timeline", "列表", "/diaries"], ["calendar", "月历", "/calendar"]] as const).map(([k, label, path]) => (
-                <button key={k} type="button"
-                  onClick={() => { if (k !== current) nav(path, { replace: true }); }}
-                  className={`px-3 py-1 rounded-full transition ${k === current ? "bg-paper-card text-paper-ink font-medium shadow-sm" : "text-paper-ink2 hover:text-paper-ink"}`}>
-                  {k === "timeline" ? "☰ " : "📅 "}{label}
-                </button>
-              ))}
+            <div id="tour-time-views" className="inline-flex p-0.5 rounded-full bg-paper-line/40 text-[11px]">
+              {/* 列表 · 月历 · 年度：原来月历页里还有一排「按月 / 按年」，两层切换太乱，合成一排 */}
+              {([["timeline", "☰ 列表", "/diaries"], ["calendar", "📅 月历", "/calendar"], ["year", "📊 年度", "/calendar?view=year"]] as const).map(([k, label, path]) => {
+                const yearMode = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("view") === "year";
+                const on = k === "year" ? current === "calendar" && yearMode : k === "calendar" ? current === "calendar" && !yearMode : k === current;
+                return (
+                  <button key={k} type="button"
+                    onClick={() => { if (!on) nav(path, { replace: true }); }}
+                    className={`px-3 py-1 rounded-full transition ${on ? "bg-paper-card text-paper-ink font-medium shadow-sm" : "text-paper-ink2 hover:text-paper-ink"}`}>
+                    {label}
+                  </button>
+                );
+              })}
             </div>
           </div>
         )}

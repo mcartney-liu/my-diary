@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useLocation } from "react-router-dom";
 import type { Diary } from "../types";
 import { getProfile, listPlans, listMilestones } from "../api";
 import { cachedGet, peek } from "../dataCache";
@@ -12,6 +12,7 @@ import WeekStrip from "./WeekStrip";
 import BottomDock from "./BottomDock";
 import { MemoriesHeader } from "./MemoriesSwitch";
 import OnboardingWizard from "./OnboardingWizard";
+import { useIsPc } from "../layoutMode";
 import FeatureTour, { hasSeenTour, markTourSeen, type TourStep } from "./FeatureTour";
 
 interface Props {
@@ -33,7 +34,11 @@ export default function CalendarPage({ diaries, onSoftDelete }: Props) {
   const [year, setYear] = useState(Number(initialDate.slice(0, 4)));
   const [month, setMonth] = useState(Number(initialDate.slice(5, 7)) - 1);
   const [selectedDate, setSelectedDate] = useState<string>(initialDate);
-  const [view, setView] = useState<"monthly" | "yearly">("monthly");
+  // 按月 / 年度：由顶部「列表 · 月历 · 年度」决定（/calendar?view=year），页面里不再有第二排切换
+  const loc = useLocation();
+  const view: "monthly" | "yearly" = new URLSearchParams(loc.search).get("view") === "year" ? "yearly" : "monthly";
+  const setView = (v: "monthly" | "yearly") => nav(v === "yearly" ? "/calendar?view=year" : "/calendar", { replace: true });
+  const isPc = useIsPc();
   const [showDayDetail, setShowDayDetail] = useState<string | null>(null);
   // 🔑 首帧优先用缓存：进过一次之后，再回到这个页面不再出现整屏「正在加载…」
   const [avatarKey, setAvatarKey] = useState<string | null>(
@@ -126,39 +131,11 @@ export default function CalendarPage({ diaries, onSoftDelete }: Props) {
     <div className="min-h-screen bg-paper-bg pb-40">
       <MemoriesHeader current="calendar" subtitle={`共 ${diaries.length} 篇日记`} />
 
-      <main className="max-w-2xl mx-auto px-4 pt-3 space-y-4">
+      <main className={isPc ? "max-w-6xl mx-auto px-6 pt-3 pb-10 space-y-4" : "max-w-2xl mx-auto px-4 pt-3 space-y-4"}>
           {/* 📅 这一周（从今天页搬来）：点某一天 → 月历里选中那天 */}
           <WeekStrip diaries={diaries} onPick={(d) => { setView("monthly"); setSelectedDate(d); }} />
-          {/* 视图切换 — 手机横向可滚，PC 正常 */}
-          <div className="overflow-x-auto no-scrollbar -mx-1 px-1">
-            <div id="tour-tabs" className="flex items-center gap-1.5">
-              <button
-                id="tour-tab-monthly"
-                onClick={() => setView("monthly")}
-              className={`shrink-0 h-7 px-3 rounded-full text-xs border transition ${
-                view === "monthly"
-                  ? "bg-paper-ink text-paper-bg border-paper-ink"
-                  : "bg-paper-card text-paper-ink2 border-paper-line/70"
-              }`}
-            >
-              📅 按月
-            </button>
-            <button
-              id="tour-tab-yearly"
-              onClick={() => setView("yearly")}
-              className={`shrink-0 h-7 px-3 rounded-full text-xs border transition ${
-                view === "yearly"
-                  ? "bg-paper-ink text-paper-bg border-paper-ink"
-                  : "bg-paper-card text-paper-ink2 border-paper-line/70"
-              }`}
-            >
-              📊 按年
-            </button>
-          </div>
-        </div>
-
         {view === "monthly" ? (
-          <>
+          <div className={isPc ? "grid grid-cols-[minmax(0,1fr)_380px] gap-5 items-start" : "space-y-4"}>
         {/* 月历卡片 */}
         <section className="rounded-3xl bg-paper-card border border-paper-line/70 shadow-card p-4 md:p-6 animate-fade-up">
           {/* 月份切换 */}
@@ -242,21 +219,20 @@ export default function CalendarPage({ diaries, onSoftDelete }: Props) {
           </div>
         </section>
 
-        {/* 快捷入口（标签 / 纪念日 / 计划 / 记账 / 胶囊 / 回收站）已统一搬到「我的 → 🧰 工具」（信息架构第 1 批） */}
-        <button type="button" onClick={() => nav("/profile")} className="w-full text-center text-[11px] text-paper-ink3 hover:text-paper-ink py-1">
-          记账、计划、纪念日、时光胶囊、标签、回收站 → 在「我的 · 工具」里
-        </button>
-
-        {/* On This Day */}
-        <OnThisDay diaries={diaries} />
-
+        {/* 右栏（电脑版）/ 下方（手机）：选中那天的日记 + 那年今日 */}
+        <div className={isPc ? "space-y-4 min-w-0 sticky top-4" : "space-y-4"}>
         {/* 当日日记 */}
         <section className="animate-fade-up" style={{ animationDelay: "100ms" }}>
+          <div className="px-1 mb-2 text-sm font-semibold text-paper-ink">
+            {Number(selectedDate.slice(5, 7))}月{Number(selectedDate.slice(8, 10))}日{selectedDate === todayStr ? " · 今天" : ""}
+          </div>
           <DayList date={selectedDate} diaries={byDate.get(selectedDate) ?? []} onSoftDelete={onSoftDelete} />
         </section>
 
-
-          </>
+        {/* On This Day */}
+        <OnThisDay diaries={diaries} />
+        </div>
+          </div>
         ) : (
           <MoodHeatmap diaries={diaries} />
         )}
@@ -344,24 +320,19 @@ export default function CalendarPage({ diaries, onSoftDelete }: Props) {
   /** 主界面引导步骤 — 覆盖整个首页从上到下 */
 const TOUR_STEPS: TourStep[] = [
   {
-    selector: "#tour-tabs",
-    title: "🗂️ 两种视图",
-    description: "按月看每天，按年看心情变化。",
-  },
-  {
     selector: "#tour-month-grid",
     title: "📅 月历视图",
     description: "这里是你的日历。写过日记的日子会显示心情图标，点一下就能翻那天的记录。",
   },
   {
-    selector: "#tour-tab-yearly",
-    title: "📊 年度回顾",
-    description: "想看看一整年的心情变化？点这里切换年度回顾视图。",
+    selector: "#tour-time-views",
+    title: "🗂️ 列表 · 月历 · 年度",
+    description: "同一份日记三种看法：按时间翻、按月看每天、按年看心情变化。",
   },
   {
     selector: "#tour-dock-memories",
     title: "🕰️ 回忆",
-    description: "写过的所有日记都在这里，按时间线翻看，也可以切到书柜，像读书一样回顾。",
+    description: "写过的所有日记都在这里：按时间翻看，还有小麦帮你记住的人和事。书柜在「我的 → 工具」里。",
   },
   {
     selector: "#tour-dock-xiaomai",

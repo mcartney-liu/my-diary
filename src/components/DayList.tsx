@@ -117,7 +117,7 @@ export default function DayList({ date, diaries, onSoftDelete }: Props) {
         const isToday = date === new Date().toISOString().slice(0, 10);
         return (
           <button
-            onClick={() => nav("/editor")}
+            onClick={() => nav(isToday ? "/editor" : `/editor?date=${date}`)}
             className="w-full text-center p-6 rounded-2xl border-2 border-dashed border-paper-line bg-paper-surface/50 hover:bg-paper-surface hover:border-paper-accent/60 transition-all active:scale-[0.99]"
           >
             <div className="text-2xl mb-2">{isFiltered ? "📭" : "✍️"}</div>
