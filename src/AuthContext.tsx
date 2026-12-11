@@ -11,7 +11,7 @@ interface AuthState {
 
 interface AuthActions {
   login: (email: string, password: string) => Promise<void>;
-  sendCode: (email: string) => Promise<{ ok: boolean; dev_code?: string | null }>;
+  sendCode: (email: string, turnstileToken?: string) => Promise<{ ok: boolean; dev_code?: string | null }>;
   register: (email: string, password: string, code: string, nickname?: string) => Promise<void>;
   logout: () => void;
   refresh: () => Promise<void>;
@@ -38,8 +38,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     api.setToken(r.token);
     setState({ user: r.user, loading: false, loggedIn: true, isDemo: r.user.email === DEMO_EMAIL });
   };
-  const sendCode = async (email: string) => {
-    return await api.sendVerificationCode(email);
+  const sendCode = async (email: string, turnstileToken?: string) => {
+    return await api.sendVerificationCode(email, turnstileToken);
   };
   const register = async (email: string, password: string, code: string, nickname?: string) => {
     const r = await api.register(email, password, code, nickname);
