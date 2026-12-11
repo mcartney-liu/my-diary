@@ -401,6 +401,7 @@ function itemOut(r, collected) {
     image: r.image || '', image_credit: r.image_credit || '', image_credit_url: r.image_credit_url || '',
     official_page_id: r.official_page_id || null, status: r.status, ts: r.pub_ts || r.first_seen, day: r.day,
     collected: !!collected,
+    read_mins: Math.max(3, Math.round((String(r.digest || '').length * 6) / 400)), channel_name: CH[r.channel]?.name || '',
   };
 }
 async function myKbId(env, uid, ch) {
@@ -681,4 +682,94 @@ export async function handleAdminChannelRedo(request, env, params, ctx, deps) {
   for (const r of rows) { try { if (await redoItem(env, r, deps)) done++; } catch {} }
   const left = (await env.DB.prepare(`SELECT COUNT(*) AS n FROM channel_items WHERE (digest IS NULL OR digest='') AND kind != 'photo' AND status IN ('official','review') ${where}`).bind(...(where ? [ch] : [])).first())?.n || 0;
   return deps.json({ ok: true, done, left });
+}
+
+// ===================== ✨ 今日灵感 · 每天一期（杂志版）=====================
+// GET /api/inspiration/today?subs=self,longread,...
+// 一期 = 封面主文（导读 ≥250 字、质量 ≥0.7、有大图）+ 今日一图 + 一个小知识 + 每日微语（前端另取）
+// 选稿规则：不同来源 / 不同栏目；太专（数学、物理…）往后排，除非用户日记或兴趣写过
+const NICHE_RE = /(数学|物理|量子|拓扑|算法|方程|定理|粒子|宇宙学|统计力学|证明|猜想)/;
+const LIFE_RE = /(生活|情绪|焦虑|关系|孤独|睡|家|朋友|父母|孩子|爱|工作|时间|习惯|自我|记忆|写作|阅读|城市|旅行|食物|审美|光)/;
+const CN_WPM = 400;
+function readMins(it) { return Math.max(3, Math.round(((it.digest || '').length * 6) / CN_WPM)); }
+function dayHash(s) { let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h; }
+
+export async function handleInspirationToday(request, env, params, ctx, deps) {
+  const user = await deps.authUser(request, deps.jwtSecrets(env));
+  if (!user) return deps.json({ error: 'unauthorized' }, 401);
+  await ensureChannelSchema(env);
+  const q = new URL(request.url).searchParams;
+  const subs = String(q.get('subs') || '').split(',').filter((k) => CH[k]);
+  const want = subs.length ? subs : CHANNELS.map((c) => c.key);
+  const since = bjDay(Date.now(), 6);
+  const rows = (await env.DB.prepare(
+    "SELECT * FROM channel_items WHERE day >= ? AND status IN ('official','shown','review') ORDER BY first_seen DESC LIMIT 300"
+  ).bind(since).all()).results || [];
+  const inSubs = (r) => want.includes(r.channel) || (want.includes('psy') && r.psy === 1);
+
+  // 用户关心什么：资料兴趣 + 最近 30 篇日记的文字（只在内存里做关键词匹配，不调 AI）
+  let mine = '';
+  try {
+    const u = await env.DB.prepare('SELECT interests, identity FROM users WHERE id=?').bind(user.uid).first();
+    mine = [u?.interests, u?.identity].filter(Boolean).join(' ');
+    const ds = (await env.DB.prepare("SELECT title, blocks FROM diaries WHERE user_id=? AND (deleted_at IS NULL OR deleted_at='') ORDER BY date DESC LIMIT 30").bind(user.uid).all()).results || [];
+    mine += ' ' + ds.map((d) => (d.title || '') + ' ' + String(d.blocks || '').replace(/"[a-z_]+":/g, '')).join(' ').slice(0, 20000);
+  } catch {}
+
+  // 已读过（收过的）就不再当封面
+  const got = new Set();
+  try {
+    const r = (await env.DB.prepare("SELECT origin_page_id FROM wiki_pages WHERE user_id=? AND origin_page_id IS NOT NULL").bind(user.uid).all()).results || [];
+    for (const x of r) got.add(x.origin_page_id);
+  } catch {}
+
+  const today = bjDay();
+  const score = (r) => {
+    const text = `${r.title_zh || ''} ${r.one_line || ''} ${r.digest || ''}`;
+    let s = Number(r.quality || 0.5) * 2;
+    if (LIFE_RE.test(text)) s += 0.8;
+    if (NICHE_RE.test(text)) {
+      const hit = (text.match(NICHE_RE) || [])[0];
+      s += hit && mine.includes(hit) ? 0.2 : -1.2;
+    }
+    // 和你的日记有共同关键词（2 字以上）
+    const words = (r.title_zh || '').replace(/[，。：？！、「」《》“”\s]/g, ' ').split(' ').filter((w) => w.length >= 2);
+    if (words.some((w) => mine.includes(w))) s += 0.6;
+    if (r.day === today) s += 0.4;
+    if (r.official_page_id && got.has(r.official_page_id)) s -= 3;
+    // 同一天同一个用户的排序稳定（今天看到的这一期，刷新也不变）
+    s += (dayHash(today + user.uid + r.id) % 100) / 1000;
+    return s;
+  };
+
+  const cands = rows.filter(inSubs);
+  const coverOk = (r) => r.kind !== 'photo' && r.image && String(r.digest || '').length >= 250 && Number(r.quality || 0) >= 0.7;
+  let pool = cands.filter(coverOk);
+  let degraded = false;
+  if (!pool.length) { pool = cands.filter((r) => r.kind !== 'photo' && r.image && String(r.digest || '').length >= 120); degraded = true; }
+  const cover = pool.sort((a, b) => score(b) - score(a))[0] || null;
+
+  const usedSrc = new Set(cover ? [cover.source] : []);
+  const usedCh = new Set(cover ? [cover.channel] : []);
+  // 今日一图：摄影栏目（Unsplash / 摄影类）优先
+  const photos = rows.filter((r) => (r.kind === 'photo' || r.channel === 'photo') && r.image && !usedSrc.has(r.source));
+  const photo = photos.sort((a, b) => (dayHash(today + a.id) % 97) - (dayHash(today + b.id) % 97))[0] || null;
+  if (photo) { usedSrc.add(photo.source); usedCh.add(photo.channel); }
+  // 一个小知识：科学 / 心理里有导读的短内容，取一句话；不能和封面同栏目同来源
+  const facts = rows.filter((r) => r.kind !== 'photo' && r.one_line && !usedSrc.has(r.source) && !usedCh.has(r.channel) && r.id !== cover?.id
+    && (r.channel === 'science' || r.channel === 'psy' || r.psy === 1 || r.channel === 'books'));
+  const fact = facts.sort((a, b) => score(b) - score(a))[0] || null;
+
+  // 小麦说一句为什么给你这篇（不调 AI：找封面和你日记的共同词）
+  let why = '';
+  if (cover) {
+    const words = `${cover.title_zh || ''} ${cover.one_line || ''}`.replace(/[，。：？！、「」《》“”\s]/g, ' ').split(' ').filter((w) => w.length >= 2 && w.length <= 6);
+    const hit = words.find((w) => mine.includes(w));
+    why = hit ? `你最近写到过「${hit}」，这篇也许能帮你多想一步。` : (cover.why ? cover.why : '');
+  }
+  // 第几期：从 2026-12-01 算起
+  const no = Math.max(1, Math.floor((Date.parse(today) - Date.parse('2026-12-01')) / 86400000) + 1);
+  const got2 = await collectedSet(env, user.uid, cover?.channel || '').catch(() => new Set());
+  const out = (r) => r ? { ...itemOut(r, r.official_page_id && got2.has(r.official_page_id)), read_mins: readMins(r), channel_name: CH[r.channel]?.name || '' } : null;
+  return deps.json({ no, day: today, degraded, cover: out(cover), photo: out(photo), fact: out(fact), why });
 }

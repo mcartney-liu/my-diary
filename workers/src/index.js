@@ -44,7 +44,7 @@ import {
 } from "./wiki.js";
 import {
   refreshChannelsCron, handleChannels, handleChannelFeed, handleChannelItem, handleChannelCollect,
-  handleChannelOfficial, handleChannelMine, handleAdminChannelRefresh, handleAdminChannelReview, handleChannelAsk, handleAdminChannelRedo,
+  handleChannelOfficial, handleChannelMine, handleAdminChannelRefresh, handleAdminChannelReview, handleChannelAsk, handleAdminChannelRedo, handleInspirationToday,
 } from "./channels.js";
 
 const ALLOWED_ORIGINS = [
@@ -179,6 +179,7 @@ export default {
       ["POST",   "/api/ai/daily-note",   handleDailyNote],
       ["GET",    "/api/xiaomai/weekly",  handleWeeklyLetter],
       // 📡 频道 ↔ 官方知识库（一期）
+      ["GET",    "/api/inspiration/today",        (r, e, _s, p, c) => handleInspirationToday(r, e, p, c, channelDeps())],
       ["GET",    "/api/channels",                 (r, e, _s, p, c) => handleChannels(r, e, p, c, channelDeps())],
       ["GET",    "/api/channels/item/:id",        (r, e, _s, p, c) => handleChannelItem(r, e, p, c, channelDeps())],
       ["POST",   "/api/channels/collect",         (r, e, _s, p, c) => handleChannelCollect(r, e, p, c, channelDeps())],

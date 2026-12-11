@@ -1003,3 +1003,7 @@ html[data-layout="pc"] .modal-sheet { border-radius: 1rem !important; animation:
    兜底防横向溢出（宽内容自己滚，不把整页撑出屏幕） */
 html[data-layout="pc"] body:has(nav[aria-label="主导航"]) { background: var(--paper-bg); }
 html[data-layout="pc"] #root { overflow-x: clip; }
+
+/* ✨ 今日灵感 · 杂志版：标题用衬线（系统自带宋体/思源宋体，不额外加载字体），正文首段首字下沉 */
+.mag-serif { font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", serif; }
+.mag-drop::first-letter { float: left; font-size: 2.5em; line-height: 1; margin: .12em .18em 0 0; font-weight: 900; color: var(--paper-accent, #4b6640); }

@@ -830,7 +830,7 @@ export function chatDeleteSession(id: string) {
 export interface ChannelCard { key: string; name: string; icon: string; desc: string; categories: string[]; official: number; mine: number; cover: string }
 export interface ChannelItem {
   id: string; channel: string; kind: "article" | "photo"; title: string; title_orig: string; one_line: string; points: string[]; why: string;
-  category: string; link: string; source: string; lang: string; image: string; image_credit: string; image_credit_url: string; digest: string;
+  category: string; link: string; source: string; lang: string; image: string; image_credit: string; image_credit_url: string; digest: string; read_mins: number; channel_name: string;
   official_page_id: string | null; status: string; ts: number; day: string; collected: boolean;
 }
 export interface ChannelDiaryRef { diary_id: string; date: string; snippet: string }
@@ -851,4 +851,9 @@ export function channelMine(ch: string) { return request<{ kb: KbHead | null; pa
 export interface OfficialAskSource { kind: "official"; page_id: string; title: string; summary: string; source_name: string; source_url: string }
 export function channelAsk(ch: string, question: string) {
   return request<{ answer: string; sources: OfficialAskSource[] }>("/api/channels/" + ch + "/ask", { method: "POST", body: JSON.stringify({ question }) });
+}
+// ✨ 今日灵感 · 每天一期（封面主文 + 今日一图 + 一个小知识）
+export function inspirationToday(subs: string[]) {
+  return request<{ no: number; day: string; degraded: boolean; cover: ChannelItem | null; photo: ChannelItem | null; fact: ChannelItem | null; why: string }>(
+    "/api/inspiration/today" + (subs.length ? "?subs=" + encodeURIComponent(subs.join(",")) : ""));
 }
