@@ -21,6 +21,9 @@
  *   PATCH  /api/milestones        更新纪念日
  */
 import { hashPassword, verifyPassword, genSalt, signJWT, verifyJWT, authUser } from "./auth.js";
+import { xiaomaiSystem } from "./persona.js";
+import { xiaomaiContext, forgetContext } from "./memory.js";
+import { detectXiaomaiAction, ACTION_HINT_RE } from "./actions.js";
 import {
   handleWikiListKbs, handleWikiAddKb, handleWikiUpdateKb, handleWikiDeleteKb,
   handleWikiListCategories, handleWikiAddCategory, handleWikiUpdateCategory, handleWikiDeleteCategory,
@@ -37,8 +40,12 @@ import {
   handleWikiDebugLog,
   handleWikiSuggestTitle, handleWikiCheckMatch,
   handleWikiAIDesignCategories, handleWikiOptimizeDescription,
-  dblog, logActivity as logXiaomaiActivity, LIFE_KB_SLUG,
+  dblog, logActivity as logXiaomaiActivity, LIFE_KB_SLUG, refreshPageVector,
 } from "./wiki.js";
+import {
+  refreshChannelsCron, handleChannels, handleChannelFeed, handleChannelItem, handleChannelCollect,
+  handleChannelOfficial, handleChannelMine, handleAdminChannelRefresh,
+} from "./channels.js";
 
 const ALLOWED_ORIGINS = [
   "https://mydiary-web.pages.dev",
@@ -112,6 +119,8 @@ export default {
       ctx.waitUntil(refreshAllNewsChannels(env).catch(e => console.error('[cron] news refresh fail:', e.message)));
       // auth guard 过期数据清理（auth_rate_limits 超 1 天 / auth_send_stats 超 30 天）
       ctx.waitUntil(purgeAuthGuardTables(env));
+      // 📡 频道 ↔ 官方知识库：每小时轮转刷新一个频道（抓源 → 小麦整理 → 进官方库）
+      ctx.waitUntil(refreshChannelsCron(env, channelDeps()).catch(e => console.error('[cron] channels fail:', e.message)));
     }
   },
   async fetch(request, env, ctx) {
@@ -168,6 +177,15 @@ export default {
       ["POST",   "/api/ai/reindex",      handleReindex],
       ["POST",   "/api/ai/reply",        handleDiaryReply],
       ["POST",   "/api/ai/daily-note",   handleDailyNote],
+      ["GET",    "/api/xiaomai/weekly",  handleWeeklyLetter],
+      // 📡 频道 ↔ 官方知识库（一期）
+      ["GET",    "/api/channels",                 (r, e, _s, p, c) => handleChannels(r, e, p, c, channelDeps())],
+      ["GET",    "/api/channels/item/:id",        (r, e, _s, p, c) => handleChannelItem(r, e, p, c, channelDeps())],
+      ["POST",   "/api/channels/collect",         (r, e, _s, p, c) => handleChannelCollect(r, e, p, c, channelDeps())],
+      ["GET",    "/api/channels/:ch",             (r, e, _s, p, c) => handleChannelFeed(r, e, p, c, channelDeps())],
+      ["GET",    "/api/channels/:ch/official",    (r, e, _s, p, c) => handleChannelOfficial(r, e, p, c, channelDeps())],
+      ["GET",    "/api/channels/:ch/mine",        (r, e, _s, p, c) => handleChannelMine(r, e, p, c, channelDeps())],
+      ["POST",   "/api/admin/channels/refresh",   (r, e, _s, p, c) => handleAdminChannelRefresh(r, e, p, c, channelDeps())],
       ["GET",    "/api/news",            handleNews],
       ["GET",    "/api/xiaomai/activity", handleXiaomaiActivity],
       ["GET",    "/api/news/days",       handleNewsDays],
@@ -296,6 +314,12 @@ export default {
     return json({ error: "not found" }, 404);
   },
 };
+
+// 📡 channels.js 需要的工具函数（传进去，避免循环引用）
+function channelDeps() {
+  return { authUser, jwtSecrets, json, callLLM, parseLLMJson, newsPlain, fetchNewsSource, xiaomaiSystem,
+    refreshPageVector, cosineSimilarity, jsonToFloat32, dblog };
+}
 
 // ====== 内存限流（Worker isolate 内滑动窗口，重启即清空） ======
 const _rlBuckets = new Map();
@@ -920,6 +944,7 @@ async function handleSaveDiary(request, env, JWT_SECRET, _params, ctx) {
 
     // 异步 embedding（不阻塞主流程，ctx.waitUntil 托住防 GC）
     ctx.waitUntil(embedDiaryInBackground(env, diaryId, user.uid));
+  forgetContext(user.uid);   // 🧠 小麦记得的：下次问答 / 回应立刻读到新日记
     // 日记存入 wiki_sources（史料），等用户触发汇入
     ctx.waitUntil(saveDiaryToWikiSources(env, diaryId, user.uid).catch(e =>
       console.error('[wiki] diary source save fail', e.message)
@@ -2254,7 +2279,7 @@ function isGreeting(q) {
 }
 // 不带日记的友好回复（给问候/闲聊用）
 async function callChatFriendly(env, question, onDelta = null) {
-  const sys = '你叫小麦，是用户温暖的日记助手。友好、简洁、口语化，适当加 emoji。绝对不要说自己是 AI、LLM、模型、或任何技术名称（如 Agnes、Workers AI、Llama），就说自己叫小麦。';
+  const sys = xiaomaiSystem('chat', { extra: '用户在跟你打招呼或闲聊，回一两句就好。' });
   return callLLM(env, [{ role: 'system', content: sys }, { role: 'user', content: question }], 256, onDelta);
 }
 
@@ -2265,28 +2290,12 @@ async function callWorkersAI_LLM(env, question, context, topK, totalIndexed, his
 - 语义检索到 ${topK} 条片段（日记片段用 [数字] 标记；用户知识库里的内容用 [知识N·库名·条目] 标记，同样可以引用；可能和当前问题无关，不相关就忽略）：
 ${context || '（没有检索到相关日记）'}
 ${structuredFacts ? '\n\n【用户的结构化数据（权威事实，优先使用）】\n' + structuredFacts : ''}`;
-  const memoryBlock = memoriesText ? `\n【关于这个用户，你记住了】\n${memoriesText}\n（在回答时自然地用上这些记忆，不要说"根据我的记忆"之类的话）` : '';
+  const memoryBlock = memoriesText ? `\n${memoriesText}` : '';
   const webRule = web_search
     ? `- 开启联网补充：日记片段不够时，**可以用你自己的通用知识补充回答**（比如用户问"我去的希腊现在经济怎么样"，日记里只有"2024年去了希腊"，你可以结合外部知识说希腊经济现状），但要明确区分"来自用户日记"和"你的补充"\n  - 补充的知识如果和用户相关，自然接上，不要硬加"联网搜索到"\n  - 如果日记片段完全不相关，直接用通用知识回答就好`
     : `- 不开联网：**尽量只依据给你的日记片段和结构化数据回答**。如果这些不够回答，直说"我在你的日记里没找到足够的内容哦～"，不要瞎补\n  - 唯一例外：如果问题是常识（比如"地球绕太阳多久"），可以用你自己的知识回答，但先说一句"这个问题你的日记里没提到，我告诉你一下～"`;
-  const sys = `你叫小麦，是用户温暖的日记助手。
+  const sys = `${xiaomaiSystem('ask')}
 ${memoryBlock}
-
-身份铁律（最高优先级，违反就严重扣分）：
-- 你叫小麦，是用户的日记助手
-- 绝对禁止暴露任何技术身份：不要说自己是 AI、LLM、大模型、模型、机器人、或任何技术名称（如 Agnes、Workers AI、Llama、Meta、Sapiens）
-- 被问"你是谁/你叫什么/你是什么"时，只答"我是小麦，你的日记助手～"，可以介绍能帮用户找日记、统计、回忆
-
-反幻觉铁律（违反就严重扣分）：
-- 绝对不要编造日记片段里没有的内容
-- 片段里只有"宝贝五周岁啦"，不能编成"办生日 party"；片段里只有"音乐节"，不能编"爵士音乐会"
-- 如果事实不足以回答，就直说"我在你的日记里没找到相关内容哦～"
-
-绝对禁止说的话（违反就扣分）：
-- "这个问题是xx类/xx类型/属于xx"
-- "这个问题涉及/不涉及"
-- "我来分类一下"、"判断这个问题"
-- 任何暴露你在做类型判断的话
 
 规则（重要性从上到下）：
  1. **结构化数据优先**：如果【用户的结构化数据（权威事实）】里有相关内容，优先依据它回答。结构化数据包括：用户统计（日记数/字数/连续天数）、正式计划（跑马灯）、纪念日/倒计时、每日 AI 总结。这些比日记片段更权威！
@@ -2356,6 +2365,7 @@ async function handleAsk(request, env, JWT_SECRET, _params, ctx) {
       if (!streamed && result?.answer) send({ type: 'delta', text: result.answer });
       const meta = {};
       if (result?.is_transform) meta.is_transform = true;
+      if (result?.action) meta.action = result.action;
       if (result?._debug) { meta._debug = result._debug; meta.keywords = result.keywords; }
       if (Object.keys(meta).length) send({ type: 'meta', ...meta });
     });
@@ -2370,6 +2380,18 @@ async function askDiaryCore(env, user, body, ctx, io = {}) {
   const { question, history, web_search = false } = body;
   let deltaCount = 0;
   const od = typeof io.onDelta === 'function' ? (t) => { deltaCount++; io.onDelta(t); } : null;
+
+  // 🛠️ 想让小麦动手（记一笔 / 提醒 / 纪念日 / 收进知识库）→ 返回确认卡，用户点了前端才执行
+  if (ACTION_HINT_RE.test(String(question || ''))) {
+    try {
+      const action = await detectXiaomaiAction(env, callLLM, question);
+      if (action) {
+        const answer = `好～我帮你整理成这样，确认一下就记上：`;
+        od?.(answer);
+        return { answer, sources: [], action };
+      }
+    } catch (e) { console.warn('[action] detect fail:', e?.message); }
+  }
 
   // 问候/闲聊 → 直接友好回复，不查日记
   if (isGreeting(question)) {
@@ -2387,19 +2409,13 @@ async function askDiaryCore(env, user, body, ctx, io = {}) {
   const isTextTransform = TEXT_TRANSFORM_RE.test(question);
   if (isTextTransform) {
     try {
-      const sys = `你叫小麦，是用户的日记助手。这是一个文本改造任务（润色/改写/优化/精简/扩写等）。
-
-核心规则（最高优先级）：
+      const sys = xiaomaiSystem('transform', { extra: `核心规则（最高优先级）：
 - **直接输出改造后的文本本身**，绝对不要写任何前言、分析、评论、建议、总结
 - 不要说"我帮你润色好了"、"这段文字..."、"以下是..."之类的引导语
 - 不要加 markdown 代码块标记（不要用 \`\`\` 包裹）
 - 不要加引号
 - 保持原意，按用户要求的风格/长度改造
-- 如果用户给了具体规则（如"保持原意但让它更生动"、"起3个标题"），严格遵守
-
-身份铁律：
-- 你叫小麦，是用户的日记助手
-- 绝对不要暴露技术身份（AI/LLM/模型等）`;
+- 如果用户给了具体规则（如"保持原意但让它更生动"、"起3个标题"），严格遵守` });
       const msgs = [{ role: 'system', content: sys }];
       if (Array.isArray(history)) {
         for (const h of history) {
@@ -2429,21 +2445,13 @@ async function askDiaryCore(env, user, body, ctx, io = {}) {
       // 并行加载结构化事实 + 记忆
       const [structuredFacts, memoriesText] = await Promise.all([
         loadStructuredFacts(env, user.uid),
-        loadMemories(env, user.uid),
+        xiaomaiContext(env, user.uid, question).catch(() => ''),
       ]);
-      const memBlock = memoriesText ? `\n\n【关于这个用户，你记住了】\n${memoriesText}\n（自然用上，不要说"根据我的记忆"）` : '';
+      const memBlock = memoriesText ? `\n\n${memoriesText}` : '';
       const factsBlock = structuredFacts ? `\n\n【用户的结构化数据（权威事实，优先使用）】\n${structuredFacts}\n（即使是常识分支，也可能包含用户自己的数据——如果问题涉及，优先依据这些回答）` : '';
       const webTag = web_search ? '尽可能详尽完整' : '简洁准确';
-      const sys = `你叫小麦，是用户温暖友好的日记助手。准确回答问题，${webTag}，口语化，可加少量 emoji。如果是数字/单位/算术要特别小心，不确定就说"我不太确定，建议查证一下"。如果用户说了关于自己的新信息（偏好/事实/计划/兴趣），回答结尾自然提一句"我会记住这点的～"（不要每次都说，10次里2-3次就好）。${memBlock}${factsBlock}
-
-身份铁律（最高优先级）：
-- 你叫小麦，是用户的日记助手
-- 绝对禁止暴露任何技术身份：不要说自己是 AI、LLM、大模型、模型、机器人、或任何技术名称（如 Agnes、Workers AI、Llama、Meta、Sapiens）
-- 被问"你是谁/你叫什么/你是什么"时，只答"我是小麦，你的日记助手～"
-
-反幻觉铁律：
-- 涉及用户本人的经历/数据时，只能依据上面给的用户数据回答，没有就直说不知道，绝对不要编造
-- 常识类问题可以正常用你的知识回答`;
+      const sys = xiaomaiSystem('chat', { extra: `准确回答问题，${webTag}，口语化，可加少量 emoji。如果是数字/单位/算术要特别小心，不确定就说"我不太确定，建议查证一下"。如果用户说了关于自己的新信息（偏好/事实/计划/兴趣），回答结尾自然提一句"我会记住这点的～"（不要每次都说，10次里2-3次就好）。${memBlock}${factsBlock}
+- 常识类问题可以正常用你的知识回答` });
       const msgs = [{ role: 'system', content: sys }];
       if (Array.isArray(history)) {
         for (const h of history) {
@@ -2472,7 +2480,7 @@ async function askDiaryCore(env, user, body, ctx, io = {}) {
       ? (findLastUserQuestion(history) ? `${findLastUserQuestion(history)} ${question}` : question)
       : question;
     // ⚡ 结构化事实 + 记忆 与检索并行加载（原来要等检索、精排全做完才开始读）
-    const factsPromise = Promise.all([loadStructuredFacts(env, user.uid), loadMemories(env, user.uid)]);
+    const factsPromise = Promise.all([loadStructuredFacts(env, user.uid), xiaomaiContext(env, user.uid, ragQuery).catch(() => '')]);
     factsPromise.catch(() => {});
     const qVec = await embedText(env, ragQuery);
     // 🧠 一个输入框问全部（body.scope === 'all'）：同一个问题向量，再查人和事 + 全部知识库的页面
@@ -3139,7 +3147,7 @@ async function handleDiaryReply(request, env, _JWT_SECRET, _params, ctx) {
   try {
     // 并行：记忆 + 那年今日 + 语义相近的旧日记
     const [memoriesText, onThisDay, past] = await Promise.all([
-      loadMemories(env, user.uid),
+      xiaomaiContext(env, user.uid, text).catch(() => ''),
       env.DB.prepare(
         "SELECT id, date, title, blocks FROM diaries WHERE user_id=? AND substr(date, 6) = substr(?, 6) AND date < ? AND (deleted_at IS NULL OR deleted_at = '') ORDER BY date DESC LIMIT 1"
       ).bind(user.uid, diary.date, diary.date).first().catch(() => null),
@@ -3171,9 +3179,7 @@ async function handleDiaryReply(request, env, _JWT_SECRET, _params, ctx) {
       pastBlock = `【${past.date} 的一篇相关日记】${String(past.content || '').slice(0, 120)}`;
     }
 
-    const sys = `你叫小麦，是用户的日记伙伴。用户刚写完一篇日记，你要像一个懂 TA 的老朋友那样回一句话。
-
-要求：
+    const sys = xiaomaiSystem('reply', { memories: memoriesText, extra: `要求：
 - 只写 1～2 句，总共不超过 50 个字，口语、温暖，可以带 1 个 emoji
 - 是"回应"，不是总结、不是点评、不是建议、不要说教
 - 回应日记里最打动人的那个具体细节，不要泛泛而谈
@@ -3181,7 +3187,7 @@ async function handleDiaryReply(request, env, _JWT_SECRET, _params, ctx) {
 - 心情低落时，先接住情绪，不要急着鼓励
 - 如果日记里有伤害自己或不想活下去的念头，温柔地表达关心，并建议 TA 找信任的人聊聊或寻求专业心理援助
 - 绝对不要编造日记里没有的事
-${memoriesText ? '\n【你记得关于 TA 的事】\n' + memoriesText + '\n（自然用上，不要说"根据我的记忆"）' : ''}${pastBlock ? '\n\n【过去的日记】\n' + pastBlock : ''}`;
+${pastBlock ? '\n【过去的日记】\n' + pastBlock : ''}` });
     const reply = String(await callLLM(env, [
       { role: 'system', content: sys },
       { role: 'user', content: `日期：${diary.date}${diary.mood_id ? '｜心情：' + diary.mood_id : ''}\n${text}` },
@@ -3191,6 +3197,57 @@ ${memoriesText ? '\n【你记得关于 TA 的事】\n' + memoriesText + '\n（�
   } catch (e) {
     console.error('[reply] 失败:', e.message);
     return json({ reply: '', ref: null });
+  }
+}
+
+// ===== GET /api/xiaomai/weekly — 小麦每周的一封信（P2 主动）=====
+// 上周一 ~ 上周日的日记：写了几篇、心情、见了谁、去了哪 → 小麦写一封 120 字以内的信
+// 同一周只生成一次（存 xiaomai_letters 表），之后直接读；周一~周三在今天页显示
+async function handleWeeklyLetter(request, env) {
+  const user = await authUser(request, jwtSecrets(env));
+  if (!user) return json({ error: 'unauthorized' }, 401);
+  const uid = user.uid;
+  const now = new Date(Date.now() + 8 * 3600 * 1000);            // 北京时间
+  const dow = (now.getUTCDay() + 6) % 7;                          // 周一=0
+  const thisMon = new Date(now); thisMon.setUTCDate(now.getUTCDate() - dow);
+  const lastMon = new Date(thisMon); lastMon.setUTCDate(thisMon.getUTCDate() - 7);
+  const lastSun = new Date(thisMon); lastSun.setUTCDate(thisMon.getUTCDate() - 1);
+  const from = lastMon.toISOString().slice(0, 10), to = lastSun.toISOString().slice(0, 10);
+  const week = from;
+  try {
+    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS xiaomai_letters (user_id TEXT NOT NULL, week TEXT NOT NULL, letter TEXT, stats TEXT, created_at INTEGER, PRIMARY KEY (user_id, week))`).run();
+    const old = await env.DB.prepare("SELECT letter, stats FROM xiaomai_letters WHERE user_id=? AND week=?").bind(uid, week).first();
+    if (old) return json({ week, from, to, letter: old.letter || '', stats: JSON.parse(old.stats || '{}') });
+
+    const rows = (await env.DB.prepare(
+      "SELECT date, title, blocks, mood_id FROM diaries WHERE user_id=? AND date >= ? AND date <= ? AND (deleted_at IS NULL OR deleted_at = '') ORDER BY date ASC"
+    ).bind(uid, from, to).all()).results || [];
+    if (rows.length === 0) return json({ week, from, to, letter: '', stats: { diaries: 0 } });
+
+    const moods = {};
+    for (const r of rows) if (r.mood_id) moods[r.mood_id] = (moods[r.mood_id] || 0) + 1;
+    const text = rows.map((r) => `${r.date}${r.mood_id ? '（' + r.mood_id + '）' : ''}：${extractDiaryText(r).slice(0, 120)}`).join('\n');
+    const ctxText = await xiaomaiContext(env, uid, text, { people: 8 }).catch(() => '');
+    const stats = { diaries: rows.length, moods, words: rows.reduce((n, r) => n + extractDiaryText(r).length, 0) };
+    const sys = xiaomaiSystem('letter', { memories: ctxText, extra: `现在是周一，你要给 TA 写一封「上周的信」。
+要求：
+- 120 字以内，像朋友写的便条，口语、温暖；开头不要写"亲爱的"
+- 提到上周日记里 1～2 个具体的人或事，以及心情的变化
+- 上周心情不好的话，先接住；不说教、不灌鸡汤
+- 最后一句可以轻轻问一句这周的打算，或者提一个 TA 记下的计划 / 纪念日
+- 只依据下面的日记，不要编造` });
+    let letter = '';
+    try {
+      letter = String(await callLLM(env, [{ role: 'system', content: sys }, { role: 'user', content: `上周（${from} ~ ${to}）写了 ${rows.length} 篇：\n${text.slice(0, 2500)}` }], 260) || '').trim().slice(0, 300);
+    } catch (e) { console.warn('[weekly] llm fail:', e?.message); }
+    if (letter) {
+      await env.DB.prepare("INSERT OR REPLACE INTO xiaomai_letters (user_id, week, letter, stats, created_at) VALUES (?,?,?,?,?)")
+        .bind(uid, week, letter, JSON.stringify(stats), Date.now()).run();
+    }
+    return json({ week, from, to, letter, stats });
+  } catch (e) {
+    console.error('[weekly] fail:', e.message);
+    return json({ week, from, to, letter: '', stats: {} });
   }
 }
 
@@ -3207,7 +3264,7 @@ async function handleDailyNote(request, env) {
   const events = Array.isArray(body.events) ? body.events.slice(0, 3).map(x => String(x).slice(0, 20)) : [];
   try {
     const [memoriesText, recent] = await Promise.all([
-      loadMemories(env, user.uid),
+      xiaomaiContext(env, user.uid, '', { people: 4 }).catch(() => ''),
       env.DB.prepare(
         "SELECT date, title, blocks FROM diaries WHERE user_id=? AND date < ? AND date >= date(?, '-7 days') AND (deleted_at IS NULL OR deleted_at = '') ORDER BY date DESC LIMIT 5"
       ).bind(user.uid, date, date).all(),
@@ -3219,15 +3276,13 @@ async function handleDailyNote(request, env) {
     const ctxParts = [];
     if (w) ctxParts.push(`今天天气：${String(w.description || '').slice(0, 10)}，${Number(w.temp)}°`);
     if (events.length) ctxParts.push(`今天/近期：${events.join('、')}`);
-    const sys = `你叫小麦，是用户的日记伙伴。现在用户刚打开日记 App，你要在首页跟 TA 打个招呼。
-
-要求：
+    const sys = xiaomaiSystem('greet', { memories: memoriesText, extra: `要求：
 - 只写一句话，不超过 40 个字，口语、温暖，可以带 1 个 emoji
 - 优先把【最近的日记】里的一个具体细节和今天联系起来（比如上周说宝宝咳嗽、今天降温 → 问一句好些了吗）
 - 没有合适的日记细节时，就结合天气或节气节日说一句
 - 不要说教、不要总结、不要列清单，不要以"你好"开头
 - 绝对不要编造日记里没有的事；日期要和给的一致
-${memoriesText ? '\n【你记得关于 TA 的事】\n' + memoriesText : ''}${recentText ? '\n\n【最近的日记】\n' + recentText : ''}`;
+${recentText ? '\n【最近的日记】\n' + recentText : ''}` });
     const note = String(await callLLM(env, [
       { role: 'system', content: sys },
       { role: 'user', content: `今天是 ${date}。${ctxParts.join('；')}` },

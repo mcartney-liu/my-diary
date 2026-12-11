@@ -36,6 +36,11 @@ const PlanPage = lazy(() => import("./components/PlanPage"));
 const FinancePage = lazy(() => import("./components/FinancePage"));
 const SourcesPanel = lazy(() => import("./components/SourcesPanel"));
 const NewsFeedPage = lazy(() => import("./components/NewsFeedPage"));
+// 📡 频道 ↔ 官方知识库（一期）
+const ChannelsHome = lazy(() => import("./components/ChannelsPage").then((m) => ({ default: m.ChannelsHome })));
+const ChannelFeed = lazy(() => import("./components/ChannelsPage").then((m) => ({ default: m.ChannelFeed })));
+const ChannelOfficial = lazy(() => import("./components/ChannelsPage").then((m) => ({ default: m.ChannelOfficial })));
+const ChannelMine = lazy(() => import("./components/ChannelsPage").then((m) => ({ default: m.ChannelMine })));
 
 let prefetched = false;
 function prefetchPages() {
@@ -653,6 +658,10 @@ export default function App() {
         <Route path="/sources" element={<SourcesPanel />} />
         <Route path="/xiaomai" element={<XiaomaiPage />} />
               <Route path="/news" element={<NewsFeedPage />} />
+        <Route path="/channels" element={<ChannelsHome />} />
+        <Route path="/channels/:ch" element={<ChannelFeed />} />
+        <Route path="/channels/:ch/official" element={<ChannelOfficial />} />
+        <Route path="/channels/:ch/mine" element={<ChannelMine />} />
         <Route path="/people" element={<PeoplePage />} />
         <Route path="/people/:id" element={<PeoplePage />} />
               <Route path="/collections" element={<PeoplePage view="collections" />} />

@@ -825,3 +825,26 @@ export function chatUpsertSessions(sessions: CloudSession[]) {
 export function chatDeleteSession(id: string) {
   return request<{ ok: boolean }>('/api/chat/sessions/' + id, { method: 'DELETE' });
 }
+
+// ====== 📡 频道 ↔ 官方知识库（一期）======
+export interface ChannelCard { key: string; name: string; icon: string; desc: string; categories: string[]; official: number; mine: number; cover: string }
+export interface ChannelItem {
+  id: string; channel: string; kind: "article" | "photo"; title: string; title_orig: string; one_line: string; points: string[]; why: string;
+  category: string; link: string; source: string; lang: string; image: string; image_credit: string; image_credit_url: string;
+  official_page_id: string | null; status: string; ts: number; day: string; collected: boolean;
+}
+export interface ChannelDiaryRef { diary_id: string; date: string; snippet: string }
+export interface OfficialPage { id: string; title: string; summary: string; category: string; source_name: string; source_url: string; source_lang: string; cover_url: string; created_at: number; collected: boolean }
+export interface MyChannelPage { id: string; title: string; summary: string; category: string; from_official: boolean; source_name: string; source_url: string; cover_url: string; diary_refs: ChannelDiaryRef[]; created_at: number }
+export interface KbHead { id: string; title: string; total: number; week: number; diaries?: number; categories: { name: string; count: number }[] }
+export function listChannels() { return request<{ channels: ChannelCard[] }>("/api/channels"); }
+export function channelFeed(ch: string) { return request<{ channel: Omit<ChannelCard, "official" | "mine" | "cover">; items: ChannelItem[] }>("/api/channels/" + ch); }
+export function channelItem(id: string) { return request<{ item: ChannelItem; related: ChannelDiaryRef[]; official: { name: string; category: string } | null }>("/api/channels/item/" + encodeURIComponent(id)); }
+export function channelCollect(p: { item_id?: string; page_id?: string }) {
+  return request<{ ok: boolean; already?: boolean; page_id: string; kb: { id: string; title: string }; category?: string; title?: string; summary?: string; content?: string; related?: ChannelDiaryRef[] }>(
+    "/api/channels/collect", { method: "POST", body: JSON.stringify(p) });
+}
+export function channelOfficial(ch: string, category?: string) {
+  return request<{ kb: KbHead; pages: OfficialPage[] }>("/api/channels/" + ch + "/official" + (category ? "?category=" + encodeURIComponent(category) : ""));
+}
+export function channelMine(ch: string) { return request<{ kb: KbHead | null; pages: MyChannelPage[]; insight: string }>("/api/channels/" + ch + "/mine"); }

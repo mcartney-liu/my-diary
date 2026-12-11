@@ -17,6 +17,7 @@ import { useIsPc } from "../layoutMode";
 import NewsDetailSheet from "./NewsDetailSheet";
 import KbGrowthCard from "./KbGrowthCard";
 import WeeklyLetterCard from "./WeeklyLetterCard";
+import { ChannelsEntry } from "./ChannelsPage";
 import { CHANNEL_META, ALL_CHANNELS, NEWS_TAG_STYLE, openEditorWith, newsTime, readNewsLocal, fetchNews, prefetchNews, refreshedText } from "../newsMeta";
 import SafeImg from "./SafeImg";
 import Modal from "./Modal";
@@ -658,6 +659,9 @@ export default function TodayPage({ diaries }: Props) {
         {/* 💌 周一~周三：小麦写给你的上周的信 */}
         {!isNewUser && <WeeklyLetterCard />}
         {!isNewUser && <KbGrowthCard />}
+
+        {/* 📡 频道 ↔ 官方知识库（一期）：频道入口；旧的「今日灵感」列表先保留在下面，新频道稳定后再下线 */}
+        {!isNewUser && <ChannelsEntry />}
 
         {/* 📰 今日看点：默认 3 条，「换一批」看别的；按兴趣 / 心情 / 不感兴趣挑；心情不好时默认收起 */}
         {newsOn && !isNewUser && (lowMood && channel === "news" && !newsOpen ? (
