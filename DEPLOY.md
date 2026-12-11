@@ -10,9 +10,13 @@
 测试（先验证、无风险）：  https://mydiary-web-dev.pages.dev
 生产（真实用户在用）：   https://app.callmydiary.online
 
-改前端 → 本地测 → wrangler pages deploy dist --project-name mydiary-web-dev → 你说 OK → mydiary-web
+改前端 → 本地测 → Pages 手动 deploy 到 mydiary-web-dev → 你说 OK → 手动 deploy 到 mydiary-web
 改后端 → wrangler deploy --env dev → tunnel 测 → 你说 OK → wrangler deploy --env=""（prod）
 改 D1  → dev D1 跑 SQL → 测 → prod D1 跑 SQL
+
+⚠️ Pages 项目**未绑 Git**（Git Provider = No），push main **不会自动上线**。
+   Web 前端必须手动 npm run build + wrangler pages functions build + wrangler pages deploy。
+   详细步骤见下方「⚠️ Pages Functions 手动部署」章节。
 
 每次改完必须：git add -A && git commit && git push
 ```
@@ -131,18 +135,26 @@ npm run dev
 
 # 2. 测 OK（你说 OK）→ 先推测试环境
 npm run build
-wrangler pages deploy dist --project-name mydiary-web-dev --commit-dirty=true --skip-caching
+cd workers && npx wrangler pages functions build ../functions --outdir ../dist/_worker && cd ..
+Copy-Item "dist/_worker/index.js" "dist/_worker.js" -Force
+cd workers && npx wrangler pages deploy ../dist --project-name mydiary-web-dev && cd ..
 
 # 3. 你在 dev 环境再确认一遍（iPhone 浏览器开 https://mydiary-web-dev.pages.dev）
 
 # 4. 没问题 → 推生产
-wrangler pages deploy dist --project-name mydiary-web --commit-dirty=true --skip-caching
+npm run build
+cd workers && npx wrangler pages functions build ../functions --outdir ../dist/_worker && cd ..
+Copy-Item "dist/_worker/index.js" "dist/_worker.js" -Force
+cd workers && npx wrangler pages deploy ../dist --project-name mydiary-web && cd ..
 
 # 5. commit + push
 git add -A && git commit -m "feat: xxx" && git push
 ```
 
 **生产前端推送后立刻生效，无需等待构建。**
+
+> ⚠️ **Pages 未绑 Git，push main ≠ 上线**。必须手动执行上面的三步（build → functions build → pages deploy）。
+> 详细踩坑记录见下方「⚠️ Pages Functions 手动部署」章节。
 
 ---
 
@@ -177,13 +189,17 @@ cd workers && wrangler deploy --env dev && cd ..
 
 # 2. 推 dev 前端 + 整体测
 npm run build
-wrangler pages deploy dist --project-name mydiary-web-dev --commit-dirty=true --skip-caching
+cd workers && npx wrangler pages functions build ../functions --outdir ../dist/_worker && cd ..
+Copy-Item "dist/_worker/index.js" "dist/_worker.js" -Force
+cd workers && npx wrangler pages deploy ../dist --project-name mydiary-web-dev && cd ..
 # → 你在 mydiary-web-dev.pages.dev 测
 
 # 3. 测 OK → 生产 Worker + 生产前端
 cd workers && wrangler deploy --env="" && cd ..
 npm run build
-wrangler pages deploy dist --project-name mydiary-web --commit-dirty=true --skip-caching
+cd workers && npx wrangler pages functions build ../functions --outdir ../dist/_worker && cd ..
+Copy-Item "dist/_worker/index.js" "dist/_worker.js" -Force
+cd workers && npx wrangler pages deploy ../dist --project-name mydiary-web && cd ..
 
 # 4. commit + push
 git add -A && git commit -m "feat: xxx (frontend + worker)" && git push
@@ -394,11 +410,13 @@ database_id = "fb45cce8-c051-4f20-a560-ea2dc3cadb26"
 
 ## 🛠️ 常用命令速查
 
-```bash
-# === 前端 ===
+```powershell
+# === 前端（⚠️ Pages 未绑 Git，必须手动三步）===
 npm run build                                           # 构建 dist/
-wrangler pages deploy dist --project-name mydiary-web-dev --commit-dirty=true --skip-caching     # 推测试前端
-wrangler pages deploy dist --project-name mydiary-web --commit-dirty=true --skip-caching        # 推生产前端
+cd workers && npx wrangler pages functions build ../functions --outdir ../dist/_worker && cd ..
+Copy-Item "dist/_worker/index.js" "dist/_worker.js" -Force
+cd workers && npx wrangler pages deploy ../dist --project-name mydiary-web-dev && cd ..   # 推测试前端
+cd workers && npx wrangler pages deploy ../dist --project-name mydiary-web && cd ..       # 推生产前端
 
 # === 后端 workers/ ===
 cd workers
@@ -748,8 +766,11 @@ DROP TABLE wiki_debug_log_old;
 
 | 环境 | 账号 | 密码 | 备注 |
 |------|------|------|------|
-| 生产 | test@test.com | test123456 | 真实数据 |
-| 测试 | 181810136@qq.com | liuxiang520 | dev D1，干净测试库 |
+| 演示（公共） | demo@callmydiary.online | demodemo123 | 公开给游客试用的演示账号，**正式用户请勿使用** |
+| 测试 | （自行在 Dev 环境走完整注册流程） | | dev D1（mydiary-db-dev），干净测试库 |
+
+> ⚠️ **明文测试账号已移除**。之前文档里的 `test@test.com / test123456` 是历史遗留，已清理。
+> 正式环境演示账号请用 Cloudflare Turnstile 注册页正常注册。
 
 ---
 
@@ -1117,6 +1138,75 @@ cd mydiary-web-site; npx wrangler pages deploy . --project-name mydiary-site
 
 # → 用户从官网下载，拿到的是修复版
 ```
+
+---
+
+## ⚠️ Pages Functions 手动部署（2026-12-11 修订，踩过 5 次坑）
+
+### 背景
+
+**Cloudflare Pages 项目 `mydiary-web` 和 `mydiary-web-dev` 均未绑 Git**（Git Provider = No）。
+因此 `git push origin main` **不会自动触发 Pages 构建**。每次前端变更都必须手动执行以下三步。
+
+### 正确步骤（三步缺一不可）
+
+```powershell
+# Step 1: Vite build（静态资源）
+npm run build
+
+# Step 2: Pages Functions build（代理代码）
+#   wrangler 会扫描项目根目录的 functions/ 目录，编译成 Cloudflare Functions bundle
+#   --outdir 指定输出到 dist/_worker
+cd workers
+npx wrangler pages functions build ../functions --outdir ../dist/_worker
+cd ..
+
+# Step 3: 把 _worker/index.js 复制成 dist/_worker.js
+#   Cloudflare Pages Functions bundle 必须叫 _worker.js（不能是子目录）
+Copy-Item "dist/_worker/index.js" "dist/_worker.js" -Force
+
+# Step 4: 部署（从 workers/ 目录执行，用 ../dist 指定静态目录）
+cd workers
+npx wrangler pages deploy ../dist --project-name mydiary-web-dev   # 测试
+npx wrangler pages deploy ../dist --project-name mydiary-web      # 生产
+cd ..
+```
+
+部署成功标志：日志里必须看到两行——
+```
+✨ Compiled Worker successfully
+✨ Uploading Worker bundle
+```
+只看到 `Uploading...`（51 files）没看到 Worker bundle → Functions 没上去，`/api/*` 会返回 405。
+
+### 踩坑记录（v0.6.0 发版踩的）
+
+| # | 现象 | 错误做法 | 正确做法 |
+|---|------|---------|---------|
+| 1 | `wrangler pages deploy dist` 后 `/api/*` 全返回 405 | 只 deploy dist/ 静态目录，不传 _worker.js | Functions bundle 必须先 build → 放 dist/_worker.js |
+| 2 | `wrangler pages functions build --outfile dist/_worker.js` 生成的文件 Pages 不认 | `--outfile` 输出 multipart bundle 格式 | 用 `--outdir dist/_worker` 输出目录 → 手动复制 index.js |
+| 3 | `wrangler pages deploy .` 从项目根目录卡死（扫 node_modules 几百 MB） | 以为从根目录 deploy 会自动找 functions/ | 从 workers/ 目录 deploy，用 `../dist` 指定静态目录 |
+| 4 | Pages Functions 代理到 Workder 失败（/api/* 405） | deploy 日志没显示 `Compiled Worker` 就以为成功 | 必须看到 `✨ Compiled Worker successfully` + `✨ Uploading Worker bundle` 两行才是 Functions 生效 |
+| 5 | 手动 deploy 覆盖不了 Git 自动部署的 Production | 以为手动 deploy + Pages 会自动切 Production | Pages 未绑 Git → 每次手动 deploy 都是新的 Production 部署，自定义域名自动指向最新 |
+
+### 验证 Functions 是否生效
+
+```bash
+# 1. 不带 turnstile token 直接调接口
+curl -X POST https://app.callmydiary.online/api/auth/send-code -H "Content-Type: application/json" -d '{"email":"test@example.com"}'
+# 期望：HTTP 403（Worker Turnstile 拦截）
+# 如果返回 405 → Pages Functions 没生效（去上面的坑 #1）
+
+# 2. 看部署日志
+npx wrangler pages deployment list --project-name mydiary-web
+# Source 是 commit SHA（如 8a22270）→ 正常（手动 deploy 也会附一个假的 commit SHA）
+```
+
+### 为什么 Pages Functions 必须跟静态资源一起部署
+
+`functions/api/[[path]].js` 里的代理逻辑是 `/api/*` → Worker 的同域反向代理。
+**没有它，前端 `fetch('/api/auth/send-code')` 会请求 Pages 静态目录里不存在的文件 → 404/405**。
+这不是可选项，是整个前端后端连接的必需组件。
 
 ### OAuth Token 注意事项
 

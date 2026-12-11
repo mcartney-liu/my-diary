@@ -15,11 +15,14 @@
 
 | 产物 | 代码位置 | 部署方式 |
 |---|---|---|
-| **Web** | `src/` → `vite build` → `dist/` | push 到 `main` → Cloudflare Pages **自动构建上线** |
+| **Web** | `src/` → `vite build` → `dist/` | **手动** build + deploy（Cloudflare Pages 未绑 Git，push main 不会自动上线） |
 | **Worker API** | `workers/src/index.js`、`workers/src/wiki.js` | Cloudflare Worker + D1（`workers/wrangler.toml`） |
 | **Android 套壳** | `android/`、`capacitor.config.ts` | `npm run cap:apk` 本地出包，装到设备才生效 |
 
-⚠️ **push 到 `main` 就等于上线**。没有"先合到某个副本、再单独发布"这一步，改动默认分支前必须想清楚影响面。
+⚠️ **push 到 `main` 不等于上线**。Cloudflare Pages 项目未绑 Git（Git Provider = No），
+推送后不会自动构建。Web 前端必须手动执行：`npm run build` → `wrangler pages functions build functions --outdir dist/_worker`
+→ `Copy-Item dist/_worker/index.js dist/_worker.js` → `wrangler pages deploy dist --project-name mydiary-web`。
+详细步骤 + 踩坑记录见 `DEPLOY.md` 的「⚠️ Pages Functions 手动部署」章节。
 
 ---
 
@@ -169,7 +172,7 @@ git status --short   # 只应有你本次的改动
 ## 同步流程（Web 改完 → 出新 APK）
 
 ```
-翔哥：Web 改完 → push main（Cloudflare 自动上线）→ 告知改了哪些功能
+翔哥：Web 改完 → **手动** pages deploy（Cloudflare 未绑 Git，不自动上线）→ 告知改了哪些功能
 出包方：git pull origin main
       → 若有平台适配，只改 platform.ts / 套壳文件
       → npm run cap:apk

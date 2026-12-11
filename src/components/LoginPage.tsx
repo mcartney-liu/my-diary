@@ -4,8 +4,11 @@ import { useAuth } from "../AuthContext";
 type Mode = "login" | "register";
 
 // ====== Cloudflare Turnstile 人机验证 ======
-// Dev：先用官方测试 sitekey（总是通过），正式部署时换成自建 Turnstile 站点的 sitekey
-const TURNSTILE_SITEKEY = "1x00000000000000000000AA";
+// Site Key：公开，可写进前端。正式站点 key 从环境变量 VITE_TURNSTILE_SITE_KEY 读；
+// 没配时回退到官方测试 key（总是通过），方便本地 wrangler dev / CI 构建
+const TURNSTILE_SITEKEY =
+  (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_TURNSTILE_SITE_KEY
+  ?? "1x00000000000000000000AA";
 // Turnstile 的 JS SDK（异步加载，不阻塞页面首屏）
 const TURNSTILE_SDK_URL = "https://challenges.cloudflare.com/turnstile/v0/api.js";
 
@@ -47,18 +50,28 @@ export default function LoginPage() {
       setTurnstileReady(true);
       return;
     }
+    // onload 触发后 SDK 脚本已执行，但 turnstile 全局对象可能还需一帧初始化
+    // 直接 setTimeout 100ms 等，不调 turnstile.ready()——Cloudflare 自己说 ready()
+    // 在 SDK 刚加载完就调会丢 callback（"would break if called before onload"）
+    const markReady = () => {
+      let waited = 0;
+      const tryReady = () => {
+        if (window.turnstile) { setTurnstileReady(true); return; }
+        waited += 50;
+        if (waited < 2000) setTimeout(tryReady, 50);
+      };
+      setTimeout(tryReady, 100);
+    };
     const existing = document.querySelector<HTMLScriptElement>(`script[src^="${TURNSTILE_SDK_URL}"]`);
     if (existing) {
-      existing.addEventListener("load", () => {
-        window.turnstile?.ready(() => setTurnstileReady(true));
-      });
+      existing.addEventListener("load", markReady, { once: true });
       return;
     }
     const s = document.createElement("script");
     s.src = TURNSTILE_SDK_URL;
     s.async = true;
     s.defer = true;
-    s.onload = () => window.turnstile?.ready(() => setTurnstileReady(true));
+    s.onload = markReady;
     document.head.appendChild(s);
   }, [mode]);
 
