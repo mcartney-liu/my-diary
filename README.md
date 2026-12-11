@@ -4,7 +4,7 @@
 >
 > Android 套壳专属文件（只在本仓库）：`android/`、`capacitor.config.ts`
 >
-> 日常流程：改代码 → `git push` → Cloudflare Pages/Worker 自动部署；Android 套壳：`npm run cap:sync` → `npx cap sync android` → 出 APK。
+> 日常流程：改代码 → `git push`（Web 前端**不会**自动上线，需手动 `npm run build` + Pages Functions build + `wrangler pages deploy`，详见 `DEPLOY.md`）；Worker API 改完 `wrangler deploy --env=""`；Android 套壳：`npm run cap:sync` → `npx cap sync android` → 出 APK。
 > 详见 `docs/android-app-guide.md`、`DEPLOY.md`。
 
 ## 出安卓包
