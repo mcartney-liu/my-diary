@@ -5,8 +5,7 @@ CREATE TABLE IF NOT EXISTS auth_rate_limits (
   key         TEXT PRIMARY KEY,
   scope       TEXT NOT NULL CHECK(scope IN ('ip','email')),
   window_start INTEGER NOT NULL,  -- unix seconds (整除窗口大小)
-  count       INTEGER NOT NULL DEFAULT 0,
-  UNIQUE(scope, window_start)
+  count       INTEGER NOT NULL DEFAULT 0
 );
 
 -- 2) 每日发送计数（全局熔断）

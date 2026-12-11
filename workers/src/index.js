@@ -110,6 +110,8 @@ export default {
       ctx.waitUntil(purgeNewsPool(env));
       // 今日灵感：后台把各频道准备好（用户打开时直接读，不用等抓来源和 AI）
       ctx.waitUntil(refreshAllNewsChannels(env).catch(e => console.error('[cron] news refresh fail:', e.message)));
+      // auth guard 过期数据清理（auth_rate_limits 超 1 天 / auth_send_stats 超 30 天）
+      ctx.waitUntil(purgeAuthGuardTables(env));
     }
   },
   async fetch(request, env, ctx) {
@@ -514,6 +516,23 @@ async function ensureAuthGuardTables(env) {
     total INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL
   )`);
+  // window_start 索引（每小时 cron 清理过期桶用）
+  await tryCreate(`CREATE INDEX IF NOT EXISTS idx_auth_rl_window ON auth_rate_limits(window_start)`);
+}
+
+// 每小时 cron 清理 auth guard 过期数据：
+//   auth_rate_limits：window_start < now - 86400（超过一天的滑动窗口桶全清）
+//   auth_send_stats：保留最近 30 天，之前全删（熔断只关心今日）
+async function purgeAuthGuardTables(env) {
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    const dayAgo = now - 86400;
+    const date30d = new Date(now - 30 * 86400 * 1000).toISOString().slice(0, 10);
+    await env.DB.prepare("DELETE FROM auth_rate_limits WHERE window_start < ?").bind(dayAgo).run();
+    await env.DB.prepare("DELETE FROM auth_send_stats WHERE stat_date < ?").bind(date30d).run();
+  } catch (e) {
+    console.warn("[cron] purge auth guard fail:", e.message);
+  }
 }
 
 // POST /api/auth/send-code — 生成验证码 + 发邮件（含完整防护）
@@ -582,13 +601,19 @@ async function handleSendCode(request, env) {
   }
 
   // 7) 发送成功 → 递增限流计数 + 熔断计数
+  //    全部包在 try/catch 里——D1 写失败不影响用户（验证码已经发出去了）
   if (sendOk) {
-    await Promise.all([
-      bumpD1RateLimit(env, "ip", ip1m, 60),
-      bumpD1RateLimit(env, "ip", ipDay, 86400),
-      bumpD1RateLimit(env, "email", emKey, 600),
-      bumpCircuitBreaker(env),
-    ]);
+    try {
+      await Promise.all([
+        bumpD1RateLimit(env, "ip", ip1m, 60),
+        bumpD1RateLimit(env, "ip", ipDay, 86400),
+        bumpD1RateLimit(env, "email", emKey, 600),
+        bumpCircuitBreaker(env),
+      ]);
+    } catch (e) {
+      console.error("[send-code] bump counters failed (non-fatal):", e.message);
+      try { await logActivity(env, null, "auth_SEND_CODE_BUMP_FAIL", { email, ip: remoteIP, error: e.message }); } catch {}
+    }
   }
 
   return json({ ok: true, dev_code: env.RESEND_API_KEY ? null : code });
