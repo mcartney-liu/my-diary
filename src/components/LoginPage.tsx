@@ -1,7 +1,24 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAuth } from "../AuthContext";
 
 type Mode = "login" | "register";
+
+// ====== Cloudflare Turnstile 人机验证 ======
+// Dev：先用官方测试 sitekey（总是通过），正式部署时换成自建 Turnstile 站点的 sitekey
+const TURNSTILE_SITEKEY = "1x00000000000000000000AA";
+// Turnstile 的 JS SDK（异步加载，不阻塞页面首屏）
+const TURNSTILE_SDK_URL = "https://challenges.cloudflare.com/turnstile/v0/api.js";
+
+declare global {
+  interface Window {
+    turnstile?: {
+      render: (el: HTMLElement, opts: { sitekey: string; callback?: (token: string) => void }) => number;
+      reset: (widgetId?: number | string) => void;
+      getResponse: (widgetId?: number | string) => string | undefined;
+      ready: (cb: () => void) => void;
+    };
+  }
+}
 
 export default function LoginPage() {
   const { login, register, sendCode } = useAuth();
@@ -16,6 +33,54 @@ export default function LoginPage() {
   const [success, setSuccess] = useState("");
   const [countdown, setCountdown] = useState(0);
   const [devCode, setDevCode] = useState<string | null>(null);
+  const [turnstileToken, setTurnstileToken] = useState<string>("");
+  const [turnstileReady, setTurnstileReady] = useState(false);
+
+  // Turnstile widget 容器 + widgetId
+  const turnstileElRef = useRef<HTMLDivElement>(null);
+  const turnstileWidgetId = useRef<number | null>(null);
+
+  // 动态加载 Turnstile SDK（只加载一次）
+  useEffect(() => {
+    if (mode !== "register") return;
+    if (window.turnstile) {
+      setTurnstileReady(true);
+      return;
+    }
+    const existing = document.querySelector<HTMLScriptElement>(`script[src^="${TURNSTILE_SDK_URL}"]`);
+    if (existing) {
+      existing.addEventListener("load", () => {
+        window.turnstile?.ready(() => setTurnstileReady(true));
+      });
+      return;
+    }
+    const s = document.createElement("script");
+    s.src = TURNSTILE_SDK_URL;
+    s.async = true;
+    s.defer = true;
+    s.onload = () => window.turnstile?.ready(() => setTurnstileReady(true));
+    document.head.appendChild(s);
+  }, [mode]);
+
+  // Turnstile widget 渲染 / 重置（sitekey 可能切换 → 重新 render）
+  useEffect(() => {
+    if (mode !== "register" || !turnstileReady || !turnstileElRef.current || !window.turnstile) return;
+    // 先 reset（如果之前 render 过）
+    if (turnstileWidgetId.current !== null) {
+      try { window.turnstile.reset(turnstileWidgetId.current); } catch {}
+      turnstileWidgetId.current = null;
+    }
+    setTurnstileToken("");
+    turnstileWidgetId.current = window.turnstile.render(turnstileElRef.current, {
+      sitekey: TURNSTILE_SITEKEY,
+      callback: (t) => setTurnstileToken(t),
+    });
+  }, [mode, turnstileReady]);
+
+  // 切到登录模式时清掉 token
+  useEffect(() => {
+    if (mode !== "register") setTurnstileToken("");
+  }, [mode]);
 
   const startCountdown = () => {
     setCountdown(60);
@@ -27,6 +92,20 @@ export default function LoginPage() {
     }, 1000);
   };
 
+  // 从 api Error 里解析 { status, error_text }
+  const parseApiError = (raw: string): { status: number; error: string } => {
+    const m = raw.match(/^(\d+):\s*(.*)$/s);
+    if (!m) return { status: 0, error: raw.replace(/^\d+:\s*/, "") };
+    const status = parseInt(m[1], 10);
+    let errText = m[2].trim();
+    // 如果 body 是 JSON（后端统一返回 {"error":"xxx"}），提取 error 字段
+    try {
+      const j = JSON.parse(errText);
+      if (j && typeof j === "object" && typeof j.error === "string") errText = j.error;
+    } catch {}
+    return { status, error: errText };
+  };
+
   const handleSendCode = async () => {
     setError("");
     setSuccess("");
@@ -34,9 +113,10 @@ export default function LoginPage() {
     if (!email) { setError("请填邮箱"); return; }
     const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
     if (!EMAIL_RE.test(email)) { setError("邮箱格式不对"); return; }
+    if (!turnstileToken) { setError("请先完成人机验证（点一下发送按钮前那个方框）"); return; }
     setLoading(true);
     try {
-      const res = await sendCode(email);
+      const res = await sendCode(email, turnstileToken);
       if (res.dev_code) {
         // dev 模式：Worker 没配 Email Sending，返回 mock 验证码
         setDevCode(res.dev_code);
@@ -44,10 +124,30 @@ export default function LoginPage() {
         setSuccess("验证码已发送，查收邮箱");
       }
       startCountdown();
+      // 成功后重置 Turnstile（拿新 token 用下一次）
+      if (turnstileWidgetId.current !== null && window.turnstile) {
+        window.turnstile.reset(turnstileWidgetId.current);
+        setTurnstileToken("");
+      }
     } catch (e: any) {
-      const msg = e.message || "发送失败";
-      if (msg.includes("409")) setError("这个邮箱已经注册过了");
-      else setError(msg.replace(/^\d+:\s*/, ""));
+      const rawMsg = e.message || "发送失败";
+      const { status, error } = parseApiError(rawMsg);
+      // 429 → 限流 / 熔断；403 → 人机验证没过；409 → 已注册
+      if (status === 429) setError(error); // 后端已返回中文："发得太频繁了" / "今天注册的人太多啦"
+      else if (status === 403) {
+        setError("验证没通过，刷新页面再试");
+        // 人机验证失败 → 强制重置 Turnstile
+        if (turnstileWidgetId.current !== null && window.turnstile) {
+          window.turnstile.reset(turnstileWidgetId.current);
+          setTurnstileToken("");
+        }
+      }
+      else if (status === 409) setError("这个邮箱已经注册过了");
+      else if (status === 500 && error.includes("Resend")) {
+        // 邮件服务商临时失败
+        setError("邮件发送失败，请稍后再试");
+      }
+      else setError(error || "发送失败，请稍后再试");
     } finally { setLoading(false); }
   };
 
@@ -142,6 +242,15 @@ export default function LoginPage() {
           {mode === "register" && (
             <div>
               <label className="text-[11px] text-paper-ink3 mb-1 block">邮箱验证码</label>
+
+              {/* Cloudflare Turnstile 人机验证（隐形模式，用官方测试 sitekey 自动通过）*/}
+              <div className="mb-2">
+                <div ref={turnstileElRef} className="min-h-[44px]" />
+                {!turnstileReady && (
+                  <div className="text-[11px] text-paper-ink3">正在加载人机验证…</div>
+                )}
+              </div>
+
               <div className="flex gap-2">
                 <input
                   type="text"
@@ -155,7 +264,8 @@ export default function LoginPage() {
                 />
                 <button
                   onClick={handleSendCode}
-                  disabled={countdown > 0 || loading}
+                  disabled={countdown > 0 || loading || !turnstileToken}
+                  title={!turnstileToken ? "请先完成人机验证" : ""}
                   className="px-3 py-2.5 rounded-xl bg-paper-surface border border-paper-line text-xs text-paper-ink whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed hover:border-paper-accent transition"
                 >
                   {countdown > 0 ? `${countdown}s 后重发` : "发送验证码"}

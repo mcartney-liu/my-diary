@@ -21,6 +21,10 @@ NEWS_SOURCES_SCIENCE = "https://mydiary-rsshub.mcartneyliu.workers.dev/guokr/sci
 NEWS_SOURCES_NATURE = "https://mydiary-rsshub.mcartneyliu.workers.dev/natgeo/dailyphoto?format=json"
 NEWS_SOURCES_CULTURE = "https://mydiary-rsshub.mcartneyliu.workers.dev/douban/book/rank?format=json&limit=10, https://mydiary-rsshub.mcartneyliu.workers.dev/douban/movie/coming?format=json&limit=10, https://mydiary-rsshub.mcartneyliu.workers.dev/bangumi.tv/calendar/today?format=json"
 
+# ====== 验证码发送防护（正式环境阈值）======
+# 每日全局发送量超过此值 → 熔断暂停（写 D1 auth_send_stats 计数）
+SEND_CODE_DAILY_MAX = 300
+
 # ====== 生产环境（默认） ======
 [[d1_databases]]
 binding = "DB"
@@ -75,7 +79,7 @@ binding = "AI"
 remote = true
 
 [[env.dev.kv_namespaces]]
-binding = "verify_codes_dev"
+binding = "verify_codes"
 id = "4b8fe160e0044927b62f029d95535c65"
 remote = true
 
@@ -99,3 +103,6 @@ NEWS_SOURCES_SCIENCE = "https://mydiary-rsshub.mcartneyliu.workers.dev/guokr/sci
 NEWS_SOURCES_NATURE = "https://mydiary-rsshub.mcartneyliu.workers.dev/natgeo/dailyphoto?format=json"
 # 书影频道：豆瓣新书榜 + 即将上映电影 + Bangumi 每日新番
 NEWS_SOURCES_CULTURE = "https://mydiary-rsshub.mcartneyliu.workers.dev/douban/book/rank?format=json&limit=10, https://mydiary-rsshub.mcartneyliu.workers.dev/douban/movie/coming?format=json&limit=10, https://mydiary-rsshub.mcartneyliu.workers.dev/bangumi.tv/calendar/today?format=json"
+
+# ====== 验证码发送防护（Dev 阈值 — 低方便测试）======
+SEND_CODE_DAILY_MAX = 50

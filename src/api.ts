@@ -51,9 +51,9 @@ async function request<T>(path: string, init?: RequestInit, auth = true): Promis
 export interface AuthUser { id: string; email: string; nickname: string }
 export interface AuthResult { token: string; user: AuthUser }
 
-export function sendVerificationCode(email: string) {
+export function sendVerificationCode(email: string, turnstileToken?: string) {
   return request<{ ok: boolean; dev_code?: string | null }>("/api/auth/send-code", {
-    method: "POST", body: JSON.stringify({ email }),
+    method: "POST", body: JSON.stringify({ email, ...(turnstileToken ? { turnstile_token: turnstileToken } : {}) }),
   }, false);
 }
 export function register(email: string, password: string, code: string, nickname?: string) {
