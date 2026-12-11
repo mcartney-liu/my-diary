@@ -4,8 +4,11 @@ import { useAuth } from "../AuthContext";
 type Mode = "login" | "register";
 
 // ====== Cloudflare Turnstile 人机验证 ======
-// Dev：先用官方测试 sitekey（总是通过），正式部署时换成自建 Turnstile 站点的 sitekey
-const TURNSTILE_SITEKEY = "1x00000000000000000000AA";
+// Site Key：公开，可写进前端。正式站点 key 从环境变量 VITE_TURNSTILE_SITE_KEY 读；
+// 没配时回退到官方测试 key（总是通过），方便本地 wrangler dev / CI 构建
+const TURNSTILE_SITEKEY =
+  (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_TURNSTILE_SITE_KEY
+  ?? "1x00000000000000000000AA";
 // Turnstile 的 JS SDK（异步加载，不阻塞页面首屏）
 const TURNSTILE_SDK_URL = "https://challenges.cloudflare.com/turnstile/v0/api.js";
 
