@@ -830,7 +830,7 @@ export function chatDeleteSession(id: string) {
 export interface ChannelCard { key: string; name: string; icon: string; desc: string; categories: string[]; official: number; mine: number; cover: string }
 export interface ChannelItem {
   id: string; channel: string; kind: "article" | "photo"; title: string; title_orig: string; one_line: string; points: string[]; why: string;
-  category: string; link: string; source: string; lang: string; image: string; image_credit: string; image_credit_url: string;
+  category: string; link: string; source: string; lang: string; image: string; image_credit: string; image_credit_url: string; digest: string;
   official_page_id: string | null; status: string; ts: number; day: string; collected: boolean;
 }
 export interface ChannelDiaryRef { diary_id: string; date: string; snippet: string }

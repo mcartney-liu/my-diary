@@ -44,7 +44,7 @@ import {
 } from "./wiki.js";
 import {
   refreshChannelsCron, handleChannels, handleChannelFeed, handleChannelItem, handleChannelCollect,
-  handleChannelOfficial, handleChannelMine, handleAdminChannelRefresh, handleAdminChannelReview, handleChannelAsk,
+  handleChannelOfficial, handleChannelMine, handleAdminChannelRefresh, handleAdminChannelReview, handleChannelAsk, handleAdminChannelRedo,
 } from "./channels.js";
 
 const ALLOWED_ORIGINS = [
@@ -187,6 +187,7 @@ export default {
       ["GET",    "/api/channels/:ch/mine",        (r, e, _s, p, c) => handleChannelMine(r, e, p, c, channelDeps())],
       ["POST",   "/api/channels/:ch/ask",         (r, e, _s, p, c) => handleChannelAsk(r, e, p, c, channelDeps())],
       ["POST",   "/api/admin/channels/refresh",   (r, e, _s, p, c) => handleAdminChannelRefresh(r, e, p, c, channelDeps())],
+      ["POST",   "/api/admin/channels/redo",      (r, e, _s, p, c) => handleAdminChannelRedo(r, e, p, c, channelDeps())],
       ["GET",    "/api/admin/channels/review",    (r, e, _s, p, c) => handleAdminChannelReview(r, e, p, c, channelDeps())],
       ["POST",   "/api/admin/channels/review",    (r, e, _s, p, c) => handleAdminChannelReview(r, e, p, c, channelDeps())],
       ["GET",    "/api/news",            handleNews],
@@ -4010,10 +4011,12 @@ async function refreshNewsChannel(env, channel, ctx) {
 
 // 定时任务：所有配了来源的频道都在后台准备好（用户打开时直接读）
 async function refreshAllNewsChannels(env) {
-  // 📡 旧 7 频道已迁到新频道（channels.js），后台不再刷新；设 NEWS_LEGACY_REFRESH=true 可临时恢复
-  if (String(env.NEWS_LEGACY_REFRESH || '') !== 'true') return;
+  // 频道合并后：旧内容池只留「新闻」（60s 等，不进官方库）；好文/科普/每日一图/书影的来源已并进 channels.js 的新频道
+  // 设 NEWS_LEGACY_REFRESH=true 可临时恢复刷新全部旧频道
+  const legacyAll = String(env.NEWS_LEGACY_REFRESH || '') === 'true';
   for (const ch of NEWS_CHANNELS) {
     if (ch === 'quote' || !newsSourceList(env, ch).length) continue;
+    if (!legacyAll && ch !== 'news') continue;
     try { await refreshNewsChannel(env, ch); } catch (e) { console.warn('[cron] news refresh fail:', ch, e.message); }
   }
 }

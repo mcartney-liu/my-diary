@@ -9,7 +9,7 @@ const DAILY_OFFICIAL_CAP = 5;      // 每频道每天最多进官方库几篇
 const PER_RUN_ORGANIZE = 3;        // 每次定时任务最多让小麦整理几篇（控制子请求和成本）
 const QUALITY_AUTO = 0.7;          // ≥ 自动进官方库
 const QUALITY_SHOW = 0.5;          // 0.5–0.7：频道里能看到，等人工抽查；< 0.5 不显示
-const INPUT_MAX = 3000;            // 给小麦的原文摘要最多多少字
+const INPUT_MAX = 5000;            // 给小麦的原文摘要最多多少字
 const POOL_DAYS = 7;               // 原文摘要 7 天后清除（只留我们自己写的要点）
 
 export const CHANNELS = [
@@ -79,6 +79,7 @@ export async function ensureChannelSchema(env) {
   // 已有表补列：列已存在会报错，忽略即可
   const alters = [
     'ALTER TABLE wiki_knowledge_bases ADD COLUMN channel TEXT',
+    'ALTER TABLE channel_items ADD COLUMN digest TEXT',
     'ALTER TABLE wiki_pages ADD COLUMN source_item_id TEXT',
     'ALTER TABLE wiki_pages ADD COLUMN source_url TEXT',
     'ALTER TABLE wiki_pages ADD COLUMN source_name TEXT',
@@ -137,9 +138,14 @@ async function ensureMyKb(env, uid, ch) {
 }
 
 // ---------- 抓源 ----------
+// 旧「今日灵感」频道的中文来源并进新频道（少数派 / 知乎日报 / 果壳 / 国家地理 / 豆瓣…），统一走小麦整理
+const LEGACY_ENV = { longread: ['NEWS_SOURCES_ARTICLE'], science: ['NEWS_SOURCES_SCIENCE', 'NEWS_SOURCES_NATURE'], books: ['NEWS_SOURCES_CULTURE'] };
+const splitUrls = (v) => String(v || '').split(/[,\n]/).map((s) => s.trim()).filter((s) => /^https?:\/\//.test(s));
 function sourcesFor(env, ch) {
-  const override = String(env['CHANNEL_SOURCES_' + ch.toUpperCase()] || '').split(/[,\n]/).map((s) => s.trim()).filter((s) => /^https?:\/\//.test(s));
-  return override.length ? override : CH[ch].sources;
+  const override = splitUrls(env['CHANNEL_SOURCES_' + ch.toUpperCase()]);
+  if (override.length) return override;
+  const legacy = (LEGACY_ENV[ch] || []).flatMap((k) => splitUrls(env[k])).filter((u) => !/60s/i.test(new URL(u).hostname));
+  return [...new Set([...CH[ch].sources, ...legacy])].slice(0, 7);
 }
 async function fetchRssItems(env, ch, deps) {
   const urls = sourcesFor(env, ch);
@@ -184,14 +190,29 @@ async function ogImage(url) {
   } catch { return ''; }
 }
 
+// RSS 摘要太短（很多源只给一两句）：读原文页，粗提正文文字给小麦看（只用来整理，不存原文）
+async function articleText(url) {
+  try {
+    const r = await sha(url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; MyDiary/1.0; +https://callmydiary.online)', Accept: 'text/html' } }, 6000);
+    if (!r.ok) return '';
+    let html = (await r.text()).slice(0, 400000);
+    html = html.replace(/<(script|style|noscript|svg|nav|header|footer|aside|form|figure)[\s\S]*?<\/\1>/gi, ' ');
+    const art = html.match(/<article[\s\S]*?<\/article>/i)?.[0] || html.match(/<main[\s\S]*?<\/main>/i)?.[0] || html;
+    const paras = [...art.matchAll(/<p[^>]*>([\s\S]*?)<\/p>/gi)]
+      .map((m) => m[1].replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&#8217;|&rsquo;/g, "'").replace(/&#8220;|&#8221;|&ldquo;|&rdquo;|&quot;/g, '"').replace(/&#\d+;/g, '').replace(/\s+/g, ' ').trim())
+      .filter((t) => t.length >= 40);
+    return paras.join('\n').slice(0, 6000);
+  } catch { return ''; }
+}
+
 // ---------- 小麦整理（一次调用，输出 JSON）----------
 async function organize(env, ch, item, deps) {
   const c = CH[ch];
   const text = deps.newsPlain(item.summary || '').replace(/\s+/g, ' ').slice(0, INPUT_MAX);
   const sys = deps.xiaomaiSystem('news', { extra: `你在为「${c.name}」频道的官方知识库整理一篇文章。只输出 JSON，不要其他文字：
-{"title":"中文标题（英文就翻译，30 字以内）","one_line":"一句话说清这篇讲什么（40 字以内）","points":["要点，每条 40 字以内，3~5 条"],"why":"为什么值得读（40 字以内）","category":"只能从这些里选一个：${c.categories.join(' / ')}","quality":0到1之间的小数,"psy":true或false}
+{"title":"中文标题（英文就翻译，30 字以内）","one_line":"一句话说清这篇讲什么（40 字以内）","digest":"中文导读 250~400 字：用自己的话讲清文章的来龙去脉、作者的主要观点和一两个关键例子，分 2~3 段，段落之间用 \\n 分隔；不要逐句翻译原文","points":["要点，每条 40 字以内，3~5 条"],"why":"为什么值得读（40 字以内）","category":"只能从这些里选一个：${c.categories.join(' / ')}","quality":0到1之间的小数,"psy":true或false}
 规则：
-- 要点只写原文摘要里明确有的内容，不推测、不补充数字和细节；摘要很短就少写几条
+- 导读和要点只写原文里明确有的内容，不推测、不补充数字和细节；原文很短就写短一些
 - quality：耐读不过期、和生活/审美/自我有关、有信息量 → 0.7 以上；明星八卦、促销、突发新闻、产品发布、纯活动通知 → 0.3 以下；摘要太少看不出好坏 → 0.5
 - psy：文章主要在讲情绪、心理、亲密关系、自我成长时为 true
 - 用中文写，语气平实，不夸张` });
@@ -206,6 +227,7 @@ async function organize(env, ch, item, deps) {
   return {
     title_zh: String(j.title).slice(0, 60),
     one_line: String(j.one_line || '').slice(0, 80),
+    digest: String(j.digest || '').replace(/\\n/g, '\n').slice(0, 900),
     points: (Array.isArray(j.points) ? j.points : []).map((p) => String(p).slice(0, 80)).filter(Boolean).slice(0, 5),
     why: String(j.why || '').slice(0, 80),
     category: cat,
@@ -227,6 +249,7 @@ function pageContent(o, item) {
   const pts = (o.points || []).map((p) => '- ' + p).join('\n');
   return [
     o.one_line ? '> ' + o.one_line : '',
+    o.digest ? '## 小麦导读\n' + o.digest : '',
     pts ? '## 要点\n' + pts : '',
     o.why ? '## 为什么值得读\n' + o.why : '',
     `来源：${item.source || ''}${item.link ? ` · [看原文](${item.link})` : ''}`,
@@ -292,6 +315,10 @@ export async function refreshChannel(env, ch, deps) {
   fresh.sort((a, b) => (b.published || 0) - (a.published || 0));
   for (const n of fresh.slice(0, PER_RUN_ORGANIZE)) {
     let o = null;
+    if (deps.newsPlain(n.summary || '').length < 800) {
+      const full = await articleText(n.link);
+      if (full.length > deps.newsPlain(n.summary || '').length) n.summary = full;
+    }
     try { o = await organize(env, ch, n, deps); } catch (e) { log.errors.push('organize: ' + e.message); }
     const base = [n._id, ch, today, now, Number(n.published) > 0 ? Number(n.published) : null,
       String(n.title).slice(0, 200), n.link, String(n.source || '').slice(0, 60), isZh(n.title) ? 'zh' : 'en'];
@@ -321,9 +348,9 @@ export async function refreshChannel(env, ch, deps) {
       }
     }
     await env.DB.prepare(`INSERT OR IGNORE INTO channel_items (id, channel, day, first_seen, pub_ts, title_orig, link, source, lang,
-        title_zh, one_line, points, why, category, quality, image, summary_raw, status, official_page_id, psy) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        title_zh, one_line, points, why, category, quality, image, summary_raw, status, official_page_id, psy, digest) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
       .bind(...base, o.title_zh, o.one_line, JSON.stringify(o.points), o.why, o.category, o.quality, image || null,
-        String(n.summary || '').slice(0, 2500), pageId ? 'official' : (status === 'official' ? 'review' : status), pageId, o.psy ? 1 : 0).run();
+        String(n.summary || '').slice(0, 2500), pageId ? 'official' : (status === 'official' ? 'review' : status), pageId, o.psy ? 1 : 0, o.digest || null).run();
   }
 
   // 5. 摄影：Unsplash 每日一图（频道里展示，带署名；不进官方库）
@@ -352,8 +379,11 @@ export async function refreshChannel(env, ch, deps) {
 export async function refreshChannelsCron(env, deps) {
   try {
     await ensureChannelSchema(env);
-    const ch = FETCH_CHANNELS[new Date().getUTCHours() % FETCH_CHANNELS.length].key;
-    const r = await refreshChannel(env, ch, deps);
+    // 每小时刷 2 个频道（每个频道约 3 小时一轮），保证「今天的流」每天有新内容
+    const h = new Date().getUTCHours();
+    const picks = [FETCH_CHANNELS[(h * 2) % FETCH_CHANNELS.length].key, FETCH_CHANNELS[(h * 2 + 1) % FETCH_CHANNELS.length].key];
+    const r = [];
+    for (const ch of [...new Set(picks)]) r.push(await refreshChannel(env, ch, deps).catch((e) => ({ ok: false, channel: ch, error: e.message })));
     // 原文摘要 7 天后清除，只留我们自己写的要点
     await env.DB.prepare('UPDATE channel_items SET summary_raw=NULL WHERE day < ? AND summary_raw IS NOT NULL').bind(bjDay(Date.now(), POOL_DAYS)).run();
     return r;
@@ -366,7 +396,7 @@ function itemOut(r, collected) {
   try { points = JSON.parse(r.points || '[]'); } catch {}
   return {
     id: r.id, channel: r.channel, kind: r.kind || 'article',
-    title: r.title_zh || r.title_orig, title_orig: r.title_orig, one_line: r.one_line || '', points, why: r.why || '',
+    title: r.title_zh || r.title_orig, title_orig: r.title_orig, one_line: r.one_line || '', digest: r.digest || '', points, why: r.why || '',
     category: r.category || '', link: r.link || '', source: r.source || '', lang: r.lang || '',
     image: r.image || '', image_credit: r.image_credit || '', image_credit_url: r.image_credit_url || '',
     official_page_id: r.official_page_id || null, status: r.status, ts: r.pub_ts || r.first_seen, day: r.day,
@@ -614,4 +644,41 @@ export async function handleChannelAsk(request, env, params, ctx, deps) {
   try { answer = String(await deps.callLLM(env, [{ role: 'system', content: sys }, { role: 'user', content: q }], 500) || '').replace(/<think>[\s\S]*?<\/think>/g, '').trim(); } catch {}
   if (!answer) answer = '小麦这会儿有点忙，先看看下面这几条相关的吧：';
   return deps.json({ answer, sources });
+}
+
+// 重新整理一条（补导读）：用于上线前已经整理过、只有标题 + 一两句的条目
+async function redoItem(env, r, deps) {
+  if (r.kind === 'photo') return false;
+  const n = { title: r.title_orig, link: r.link, source: r.source, summary: r.summary_raw || '' };
+  const full = await articleText(r.link);
+  if (full.length > deps.newsPlain(n.summary).length) n.summary = full;
+  const o = await organize(env, r.channel, n, deps);
+  if (!o) return false;
+  await env.DB.prepare('UPDATE channel_items SET title_zh=?, one_line=?, digest=?, points=?, why=?, category=?, quality=? WHERE id=?')
+    .bind(o.title_zh, o.one_line, o.digest || null, JSON.stringify(o.points), o.why, o.category, o.quality, r.id).run();
+  if (r.official_page_id) {
+    const kbId = await ensureOfficialKb(env, r.channel);
+    const cats = await categoryMap(env, kbId);
+    await env.DB.prepare('UPDATE wiki_pages SET content=?, summary=?, category_id=COALESCE(?, category_id), updated_at=? WHERE id=?')
+      .bind(pageContent(o, n), o.one_line, cats.byName[o.category] || null, Date.now(), r.official_page_id).run();
+    try { await deps.refreshPageVector(env, r.official_page_id); } catch {}
+  }
+  return true;
+}
+// POST /api/admin/channels/redo?ch=&limit=3  Header: X-Admin-Key —— 给没有导读的条目补上（每次几篇，多点几次）
+export async function handleAdminChannelRedo(request, env, params, ctx, deps) {
+  const q = new URL(request.url).searchParams;
+  const key = request.headers.get('X-Admin-Key') || q.get('key');
+  if (!env.ADMIN_KEY) return deps.json({ error: 'admin_key_not_configured' }, 503);
+  if (key !== env.ADMIN_KEY) return deps.json({ error: 'forbidden' }, 403);
+  await ensureChannelSchema(env);
+  const ch = q.get('ch');
+  const limit = Math.min(Math.max(parseInt(q.get('limit') || '3'), 1), 5);
+  const where = ch && CH[ch] ? 'AND channel=?' : '';
+  const rows = (await env.DB.prepare(`SELECT * FROM channel_items WHERE (digest IS NULL OR digest='') AND kind != 'photo' AND status IN ('official','review') ${where} ORDER BY first_seen DESC LIMIT ?`)
+    .bind(...(where ? [ch] : []), limit).all()).results || [];
+  let done = 0;
+  for (const r of rows) { try { if (await redoItem(env, r, deps)) done++; } catch {} }
+  const left = (await env.DB.prepare(`SELECT COUNT(*) AS n FROM channel_items WHERE (digest IS NULL OR digest='') AND kind != 'photo' AND status IN ('official','review') ${where}`).bind(...(where ? [ch] : [])).first())?.n || 0;
+  return deps.json({ ok: true, done, left });
 }

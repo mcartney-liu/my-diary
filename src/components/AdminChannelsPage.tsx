@@ -37,6 +37,12 @@ export default function AdminChannelsPage() {
     catch (e: any) { setMsg(c + " 刷新失败：" + e.message); } finally { setBusy(""); }
   }
 
+  async function redo() {
+    setBusy("redo"); setMsg("正在给没有导读的文章补上（每次 3 篇）…");
+    try { const r = await call("POST", "/api/admin/channels/redo?limit=3" + (ch ? "&ch=" + ch : "")); setMsg(`补好 ${r.done} 篇，还剩 ${r.left} 篇${r.left ? "，再点一次继续" : ""}`); await load(); }
+    catch (e: any) { setMsg("补导读失败：" + e.message); } finally { setBusy(""); }
+  }
+
   if (!key) return (
     <div className="min-h-screen bg-paper-bg flex items-center justify-center p-6">
       <div className="card p-5 w-full max-w-sm space-y-3">
@@ -55,6 +61,7 @@ export default function AdminChannelsPage() {
       <div className="max-w-5xl mx-auto">
         <div className="flex items-center gap-3 mb-4">
           <h1 className="text-lg font-semibold text-paper-ink flex-1">🔍 频道抽查</h1>
+          <button type="button" disabled={!!busy} onClick={redo} className="btn-secondary !h-8 !text-xs disabled:opacity-50">{busy === "redo" ? "补导读中…" : "📝 补导读"}</button>
           <button type="button" className="text-xs text-paper-ink3" onClick={() => { localStorage.removeItem(KEY); setKey(""); }}>退出</button>
         </div>
         <div className="overflow-x-auto mb-4">
@@ -89,6 +96,7 @@ export default function AdminChannelsPage() {
                 <a href={x.link} target="_blank" rel="noreferrer" className="font-medium text-paper-ink hover:underline">{x.title}</a>
                 {x.title_orig !== x.title && <div className="text-[11px] text-paper-ink3 truncate">{x.title_orig}</div>}
                 <div className="text-xs text-paper-ink2 mt-1">{x.one_line}</div>
+                {x.digest ? <div className="text-xs text-paper-ink2 mt-1 line-clamp-4 whitespace-pre-wrap">{x.digest}</div> : <div className="text-[11px] text-amber-700 mt-1">没有导读</div>}
                 {x.points.length > 0 && <ul className="text-xs text-paper-ink2 list-disc pl-4 mt-1">{x.points.map((p, i) => <li key={i}>{p}</li>)}</ul>}
                 <div className="flex gap-2 mt-2">
                   {tab === "review" && <button type="button" disabled={busy === x.id} onClick={() => act(x.id, "approve")} className="btn-primary !h-7 !text-xs">✓ 进官方库</button>}

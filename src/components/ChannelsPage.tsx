@@ -3,7 +3,7 @@ import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   listChannels, channelFeed, channelItem, channelCollect, channelOfficial, channelMine, channelAsk,
   type OfficialAskSource,
-  type ChannelCard, type ChannelDiaryRef, type OfficialPage, type MyChannelPage, type KbHead,
+  type ChannelCard, type ChannelItem, type ChannelDiaryRef, type OfficialPage, type MyChannelPage, type KbHead,
 } from "../api";
 import { cachedGet, peek, invalidate } from "../dataCache";
 import { toast } from "../uiFeedback";
@@ -11,6 +11,10 @@ import SafeImg from "./SafeImg";
 import Xiaomai from "./Xiaomai";
 import BottomDock from "./BottomDock";
 import { useIsPc } from "../layoutMode";
+import Modal from "./Modal";
+import NewsDetailSheet from "./NewsDetailSheet";
+import { fetchNews, readNewsLocal, openEditorWith } from "../newsMeta";
+import { trackNews, type NewsData, type NewsItem } from "../api";
 
 // 📡 灵感 · 频道（一期）：频道广场 → 频道页 → 文章页（收进我的）→ 官方库 / 我的库
 // 颜色：蓝灰 = 官方知识库（共享、只读）；绿色 = 我的知识库（私密、连着日记）
@@ -128,8 +132,16 @@ export function ChannelFeed() {
   );
 }
 
+function writeAbout(nav: (p: string) => void, it: ChannelItem) {
+  const lines = [`今天读到一篇：${it.title}`];
+  if (it.one_line) lines.push(it.one_line);
+  if (it.link) lines.push(`（原文：${it.link}）`);
+  lines.push("", "我的看法：");
+  openEditorWith(nav, { title: `📖 ${it.title.length > 18 ? it.title.slice(0, 18) + "…" : it.title}`, body: lines.join("\n"), tags: ["灵感", it.category].filter(Boolean) });
+}
+
 // ③ 文章页（底部弹层）：已收录在官方库 / 小麦划重点 / 和你有关 / 收进我的
-function ItemSheet({ id, onClose, onChanged }: { id: string; onClose: () => void; onChanged: () => void }) {
+export function ItemSheet({ id, onClose, onChanged }: { id: string; onClose: () => void; onChanged: () => void }) {
   const nav = useNavigate();
   const [d, setD] = useState<Awaited<ReturnType<typeof channelItem>> | null>(null);
   const [step, setStep] = useState(0);            // 0 未开始 · 1~3 整理中 · 4 完成
@@ -174,6 +186,11 @@ function ItemSheet({ id, onClose, onChanged }: { id: string; onClose: () => void
                 </button>
               )}
               {it.one_line && <p className="mt-4 text-[15px] text-paper-ink">{it.one_line}</p>}
+              {it.digest && (<>
+                <div className="section-label mt-4 mb-2">小麦导读{it.lang === "en" ? " · 从英文原文整理" : ""}</div>
+                <div className="space-y-2.5 text-[15px] leading-7 text-paper-ink">{it.digest.split(/\n+/).filter(Boolean).map((t, i) => <p key={i}>{t}</p>)}</div>
+              </>)}
+              {!it.digest && it.kind !== "photo" && <p className="mt-3 text-xs text-paper-ink3">小麦还在细读这篇，先看要点，完整内容点「看原文」</p>}
               {it.points.length > 0 && (<>
                 <div className="section-label mt-4 mb-2">小麦划的重点</div>
                 <ul className="rounded-2xl bg-paper-surface border border-paper-line/60 px-4 py-3 space-y-1.5 text-sm text-paper-ink list-disc pl-8">{it.points.map((p, i) => <li key={i}>{p}</li>)}</ul>
@@ -213,6 +230,7 @@ function ItemSheet({ id, onClose, onChanged }: { id: string; onClose: () => void
               ) : (
                 <a href={it.link} target="_blank" rel="noreferrer" className="btn-primary flex-1 !h-11 rounded-full flex items-center justify-center">看原文 ›</a>
               )}
+              <button type="button" title="带着这篇去写日记" onClick={() => writeAbout(nav, it)} className="btn-secondary !h-11 !px-4 rounded-full">✍️ 写写看法</button>
             </div>
           </div>
         )}
@@ -392,3 +410,145 @@ export function ChannelsEntry() {
 }
 
 export default ChannelsHome;
+
+// ✨ 今天页唯一的「今日灵感」卡片：顶部每日微语 + 订阅的频道 + 每次 3 条 / 换一批
+// 新频道：内容来自 channel_items（小麦导读、可收进）；「新闻」是旧内容池，只有今天的流、不进官方库，默认不订阅
+const SUBS_KEY = "mydiary.insp.subs";
+const NEWS_KEY = "news";
+export function InspirationCard({ lowMood = false }: { lowMood?: boolean }) {
+  const nav = useNavigate();
+  const [list, setList] = useState<ChannelCard[] | null>(() => peek<{ channels: ChannelCard[] }>("channels:list")?.channels ?? null);
+  const [subs, setSubs] = useState<string[] | null>(() => { try { const v = JSON.parse(localStorage.getItem(SUBS_KEY) || "null"); return Array.isArray(v) ? v : null; } catch { return null; } });
+  const [cur, setCur] = useState<string>(() => { try { return localStorage.getItem("mydiary.insp.cur") || ""; } catch { return ""; } });
+  const [page, setPage] = useState(0);
+  const [feed, setFeed] = useState<ChannelItem[] | null>(null);
+  const [news, setNews] = useState<NewsData | null>(null);
+  const [quote, setQuote] = useState<NewsData | null>(() => readNewsLocal("quote"));
+  const [open, setOpen] = useState<string | null>(null);
+  const [newsItem, setNewsItem] = useState<NewsItem | null>(null);
+  const [plaza, setPlaza] = useState(false);
+
+  useEffect(() => { cachedGet("channels:list", listChannels, { ttl: 5 * 60_000 }).then((r) => setList(r.channels)).catch(() => setList([])); }, []);
+  useEffect(() => { fetchNews("quote").then(setQuote).catch(() => {}); }, []);
+
+  const all = useMemo(() => [...(list ?? []).map((c) => ({ key: c.key, name: c.name, icon: c.icon, desc: c.desc })), { key: NEWS_KEY, name: "新闻", icon: "📰", desc: "每天几条和生活有关的新闻（只看今天，不进知识库）" }], [list]);
+  const effSubs = subs ?? all.filter((c) => c.key !== NEWS_KEY).map((c) => c.key);
+  const shown = all.filter((c) => effSubs.includes(c.key));
+  // 心情不好：不看新闻，先看「心理」/「思想与自我」
+  const fallback = lowMood ? (shown.find((c) => c.key === "psy" || c.key === "self")?.key ?? shown[0]?.key) : shown[0]?.key;
+  const active = shown.some((c) => c.key === cur) && !(lowMood && cur === NEWS_KEY) ? cur : (fallback || "");
+
+  useEffect(() => {
+    if (!active) return;
+    try { localStorage.setItem("mydiary.insp.cur", active); } catch {}
+    setPage(0);
+    if (active === NEWS_KEY) {
+      setNews(readNewsLocal("news"));
+      fetchNews("news").then(setNews).catch(() => {});
+      return;
+    }
+    const key = "channels:feed:" + active;
+    setFeed((peek<any>(key)?.items as ChannelItem[]) ?? null);
+    cachedGet(key, () => channelFeed(active), { ttl: 5 * 60_000 }).then((r) => setFeed(r.items)).catch(() => setFeed([]));
+  }, [active]);
+
+  const saveSubs = (next: string[]) => { setSubs(next); try { localStorage.setItem(SUBS_KEY, JSON.stringify(next)); } catch {} };
+  const isNews = active === NEWS_KEY;
+  const items: { id: string; title: string; image?: string; meta: string; collected?: boolean; raw: any }[] = isNews
+    ? (news?.items ?? []).map((n) => ({ id: n.id || n.title, title: n.title, image: n.image, meta: n.source || "", raw: n }))
+    : (feed ?? []).map((x) => ({ id: x.id, title: x.title, image: x.image, meta: [x.category, x.kind === "photo" && x.image_credit ? `📷 ${x.image_credit} · Unsplash` : x.source].filter(Boolean).join(" · "), collected: x.collected, raw: x }));
+  const pages = Math.max(1, Math.ceil(items.length / 3));
+  const show = items.slice((page % pages) * 3, (page % pages) * 3 + 3);
+  const quoteText = quote?.items?.[0]?.title || "";
+  const loading = isNews ? news === null : feed === null;
+
+  return (
+    <section className="card px-4 py-3.5">
+      <div className="flex items-center gap-2">
+        <span className="section-label flex-1">✨ 今日灵感</span>
+        <button type="button" onClick={() => setPlaza(true)} className="text-xs text-paper-ink3 hover:text-paper-ink">⚙️ 频道</button>
+      </div>
+      {quoteText && <p className="mt-1.5 text-[13px] text-paper-ink2 font-story leading-relaxed">🌙 {quoteText}</p>}
+      {shown.length > 1 && (
+        <div className="mt-2.5 flex gap-1.5 overflow-x-auto no-scrollbar">
+          {shown.map((c) => (
+            <button key={c.key} type="button" onClick={() => setCur(c.key)}
+              className={`shrink-0 text-xs px-2.5 py-1 rounded-full border transition ${c.key === active ? "bg-paper-ink text-paper-bg border-paper-ink" : "bg-paper-card text-paper-ink2 border-paper-line/70 hover:text-paper-ink"}`}>
+              {c.icon} {c.name}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="mt-2">
+        {loading ? (
+          <div className="space-y-2 py-1">{[0, 1, 2].map((k) => <div key={k} className="skeleton h-14 rounded-xl" />)}</div>
+        ) : !items.length ? (
+          <p className="text-xs text-paper-ink3 py-4 text-center">小麦正在为这个频道挑内容，过一会儿再来看看～</p>
+        ) : (
+          <ul className="divide-y divide-paper-line/60">
+            {show.map((x) => (
+              <li key={x.id}>
+                <button type="button" onClick={() => { if (isNews) { setNewsItem(x.raw); trackNews(x.raw.id, "open"); } else setOpen(x.id); }} className="w-full flex gap-3 py-2.5 text-left">
+                  <span className="flex-1 min-w-0">
+                    <span className="block text-[15px] text-paper-ink leading-snug line-clamp-2">
+                      {x.title}{x.collected && <span className="ml-1 align-middle text-[10px] px-1.5 py-0.5 rounded-full bg-paper-accent/15 text-paper-accent">已收下</span>}
+                    </span>
+                    <span className="block text-xs text-paper-ink3 mt-1 truncate">{x.meta}</span>
+                  </span>
+                  {x.image && <span className="shrink-0 w-16 h-16 rounded-xl overflow-hidden bg-paper-surface"><SafeImg src={x.image} className="w-full h-full object-cover" /></span>}
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      {items.length > 0 && (
+        <div className="mt-1 flex items-center gap-3 text-xs text-paper-ink3">
+          <span className="flex-1">{items.length > 3 ? `共 ${items.length} 条` : ""}</span>
+          {items.length > 3 && <button type="button" onClick={() => setPage((p) => p + 1)} className="tap-area hover:text-paper-ink">🔄 换一批</button>}
+          <button type="button" onClick={() => nav(isNews ? "/news?channel=news" : "/channels/" + active)} className="tap-area text-paper-accent">
+            {isNews ? "全部新闻 ›" : "频道和官方库 ›"}
+          </button>
+        </div>
+      )}
+
+      {open && <ItemSheet id={open} onClose={() => setOpen(null)} onChanged={() => { invalidate("channels:"); cachedGet("channels:feed:" + active, () => channelFeed(active), { force: true }).then((r) => setFeed(r.items)).catch(() => {}); }} />}
+      <NewsDetailSheet label="📰 新闻" item={newsItem} open={!!newsItem} onClose={() => setNewsItem(null)}
+        onWrite={(n, extra) => {
+          setNewsItem(null); trackNews(n.id, "write");
+          const lines = [`今天看到一条新闻：${n.full || n.title}`, ...(extra?.points ?? []).map((p) => `· ${p}`)];
+          if (n.link) lines.push(`（原文：${n.link}）`);
+          lines.push("", extra?.question || "我的看法：");
+          openEditorWith(nav, { title: `📰 ${n.title.length > 18 ? n.title.slice(0, 18) + "…" : n.title}`, body: lines.join("\n"), tags: ["看点", n.tag || "社会"] });
+        }} />
+
+      <Modal open={plaza} onClose={() => setPlaza(false)} size="sm" title="选频道" scrollable>
+        <div className="px-5 pt-3 pb-5">
+          <p className="text-xs text-paper-ink2 mb-3">选你想在「今天」看到的频道，至少留一个。好内容会进官方库，你也能收进自己的知识库。</p>
+          <ul className="space-y-2">
+            {all.map((c) => {
+              const on = effSubs.includes(c.key);
+              return (
+                <li key={c.key}>
+                  <button type="button" onClick={() => {
+                    const next = on ? effSubs.filter((x) => x !== c.key) : [...effSubs, c.key];
+                    if (!next.length) { toast("至少留一个频道吧", "error"); return; }
+                    saveSubs(next);
+                  }} className={`w-full flex items-start gap-3 text-left px-3 py-2.5 rounded-2xl border transition ${on ? "border-paper-accent/40 bg-amber-50/50" : "border-paper-line/70 bg-paper-card hover:bg-paper-surface"}`}>
+                    <span className="text-xl shrink-0">{c.icon}</span>
+                    <span className="flex-1 min-w-0">
+                      <span className="block text-sm font-medium text-paper-ink">{c.name}</span>
+                      <span className="block text-xs text-paper-ink2 mt-0.5 leading-relaxed">{c.desc}</span>
+                    </span>
+                    <span className={`shrink-0 mt-0.5 w-5 h-5 rounded-full border flex items-center justify-center text-[11px] ${on ? "bg-paper-accent border-paper-accent text-white" : "border-paper-line"}`}>{on ? "✓" : ""}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          <button type="button" onClick={() => { setPlaza(false); nav("/channels"); }} className="mt-3 text-xs text-paper-accent">去频道广场看看 ›</button>
+        </div>
+      </Modal>
+    </section>
+  );
+}
