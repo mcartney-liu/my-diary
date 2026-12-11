@@ -431,9 +431,13 @@ export async function refreshChannelsCron(env, deps) {
 // 原文选读：中文源给原文（最多 2500 字，保留 [[img:]] 图片）；英文源只给前 3 段（节选）
 function bodyExcerpt(r) {
   const raw = String(r.summary_raw || '');
-  if (!raw || r.kind === 'photo') return '';
+  if (!raw) return '';
+  if (r.kind === 'photo') return raw.replace(/\[\[img:[^\]]*\]\]/g, '').trim().slice(0, 1500);   // 照片：图片说明原文
   if (r.lang === 'zh') return raw.slice(0, 2500);
-  return raw.replace(/\[\[img:[^\]]*\]\]/g, '').split(/\n+/).map((t) => t.trim()).filter((t) => t.length >= 40).slice(0, 3).join('\n');
+  const paras = raw.replace(/\[\[img:[^\]]*\]\]/g, '').split(/\n+/).map((t) => t.trim()).filter(Boolean);
+  const out = [];
+  for (const t of paras) { out.push(t); if (out.join('').length > 900 || out.length >= 5) break; }
+  return out.join('\n');
 }
 function itemOut(r, collected) {
   let points = [];
@@ -850,13 +854,30 @@ export async function promoteFromChannels(env, deps, limit = 2, opts = {}) {
     const link = r.link || '';
     const id = hashId('c', ch + '|' + (link ? normLink(link) : r.id));
     const exists = await env.DB.prepare('SELECT id FROM channel_items WHERE id=?').bind(id).first();
-    if (exists) { await env.DB.prepare('UPDATE channel_items SET legacy_id=COALESCE(legacy_id, ?) WHERE id=?').bind(r.id, id).run(); continue; }
+    if (exists) {
+      await env.DB.prepare("UPDATE channel_items SET legacy_id=COALESCE(legacy_id, ?), summary_raw=COALESCE(NULLIF(summary_raw,''), ?) WHERE id=?").bind(r.id, String(r.summary || '').slice(0, 6000) || null, id).run();
+      continue;
+    }
     // 每日一图：只要有图就直接进摄影栏目（不调 AI）
     if (ch === 'photo') {
       if (!r.image) continue;
-      await env.DB.prepare(`INSERT OR IGNORE INTO channel_items (id, channel, day, first_seen, pub_ts, title_orig, title_zh, link, source, lang, image, category, quality, kind, status, legacy_id)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-        .bind(id, ch, today, now, r.pub_ts || null, r.full || r.title, r.title, link, r.source || '', isZh(r.title) ? 'zh' : 'en', r.image, '自然', 0.75, 'photo', 'shown', r.id).run();
+      const cap = String(r.summary || '');
+      const en = !isZh(r.title);
+      let zh = r.title, line = '';
+      if (en && deps.newsPlain(cap).length > 40) {
+        try {
+          const raw = await deps.callLLM(env, [
+            { role: 'system', content: deps.xiaomaiSystem('news', { extra: '这是一张摄影作品的英文说明。只输出 JSON：{"title":"中文标题，15 字以内","one_line":"用中文讲清这张照片拍的是什么，60 字以内"}。只根据说明，不编造。' }) },
+            { role: 'user', content: `标题：${r.title}\n说明：${deps.newsPlain(cap).slice(0, 1200)}` },
+          ], 400);
+          const j = deps.parseLLMJson(raw);
+          if (j?.title) zh = String(j.title).slice(0, 40);
+          if (j?.one_line) line = String(j.one_line).slice(0, 120);
+        } catch {}
+      }
+      await env.DB.prepare(`INSERT OR IGNORE INTO channel_items (id, channel, day, first_seen, pub_ts, title_orig, title_zh, one_line, link, source, lang, image, category, quality, kind, status, legacy_id, summary_raw)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .bind(id, ch, today, now, r.pub_ts || null, r.full || r.title, zh, line || null, link, r.source || '', en ? 'en' : 'zh', r.image, '自然', 0.75, 'photo', 'shown', r.id, cap.slice(0, 6000) || null).run();
       log.photos++;
       continue;
     }

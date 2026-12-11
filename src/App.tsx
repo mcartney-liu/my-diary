@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState, useCallback, lazy, Suspense } from "react";
+import { useEffect, useMemo, useRef, useState, useCallback, lazy, Suspense, Component, type ReactNode } from "react";
 import { useDailyReminder } from "./dailyReminder";
-import { Routes, Route, Navigate, useParams, useSearchParams, useNavigate } from "react-router-dom";
+import { Routes, Route, Navigate, useParams, useSearchParams, useNavigate, useLocation } from "react-router-dom";
 import type { Diary, MoodId, DiaryBlock } from "./types";
 import { fmtDateLocal } from "./data";
 import { seedIfEmpty } from "./storage";
@@ -176,6 +176,45 @@ async function retryPendingSync() {
       console.warn("[mydiary] ⏸️ 重推失败，稍后再试:", err);
     }
   }
+}
+
+// 页面出错时不再整屏白掉：显示错误原因 + 重新加载
+// 常见原因：刚重新部署过，浏览器还拿着旧的页面文件（按需加载的分包已经不存在）→ 自动刷新一次
+class PageErrorBoundary extends Component<{ children: ReactNode }, { err: Error | null }> {
+  state = { err: null as Error | null };
+  static getDerivedStateFromError(err: Error) { return { err }; }
+  componentDidCatch(err: Error) {
+    const chunk = /Loading chunk|dynamically imported module|Failed to fetch|Importing a module script failed/i.test(String(err?.message || ""));
+    if (chunk && !sessionStorage.getItem("mydiary.chunk-reload")) {
+      sessionStorage.setItem("mydiary.chunk-reload", "1");
+      window.location.reload();
+    }
+  }
+  render() {
+    if (!this.state.err) return this.props.children;
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-paper-bg p-6">
+        <div className="card p-5 max-w-md w-full text-center">
+          <p className="text-paper-ink font-medium">这个页面出错了</p>
+          <p className="mt-2 text-xs text-paper-ink3 break-all">{String(this.state.err?.message || this.state.err)}</p>
+          <button type="button" className="btn-primary mt-4" onClick={() => { sessionStorage.removeItem("mydiary.chunk-reload"); window.location.reload(); }}>重新加载</button>
+        </div>
+      </div>
+    );
+  }
+}
+
+// 兜底：换页面时如果页面上已经没有弹窗了，把背景滚动锁清掉
+// （有的弹窗会锁 body.overflow，关闭顺序不对时会残留，表现为「今天 / 回忆」滑不动）
+function ScrollUnlockOnRoute() {
+  const loc = useLocation();
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      if (!document.querySelector(".modal-sheet-wrap, [data-scroll-lock]")) document.body.style.overflow = "";
+    }, 300);
+    return () => window.clearTimeout(t);
+  }, [loc.pathname, loc.search]);
+  return null;
 }
 
 export default function App() {
@@ -643,6 +682,8 @@ export default function App() {
         </div>
       )}
 
+      <ScrollUnlockOnRoute />
+      <PageErrorBoundary>
       <Suspense fallback={<PageFallback />}>
       <Routes>
         <Route path="/" element={<TodayPage diaries={diaries} />} />
@@ -678,6 +719,7 @@ export default function App() {
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
       </Suspense>
+      </PageErrorBoundary>
 
       {/* 页内反馈层：toast / 提示弹窗 / 确认弹窗（替代原生 alert、confirm） */}
       <UiFeedbackHost />

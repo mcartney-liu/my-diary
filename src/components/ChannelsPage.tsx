@@ -11,7 +11,7 @@ import SafeImg from "./SafeImg";
 import Xiaomai from "./Xiaomai";
 import BottomDock from "./BottomDock";
 import { useIsPc } from "../layoutMode";
-import Modal from "./Modal";
+import Modal, { lockScroll, unlockScroll } from "./Modal";
 import { fetchNews, readNewsLocal, openEditorWith } from "../newsMeta";
 import { type NewsData } from "../api";
 
@@ -99,7 +99,7 @@ export function ChannelFeed() {
   const openId = sp.get("item");
   const off = all.find((x) => x.key === ch);
   return (
-    <Shell title="" back={() => nav(-1)}>
+    <Shell title="" back={() => nav("/channels")}>
       <div className="mag">
         <div className="pt-1">
           <div className="text-[11px] tracking-[0.2em] text-paper-ink3">专栏</div>
@@ -118,7 +118,7 @@ export function ChannelFeed() {
           <div className="py-12 text-center"><Xiaomai mood="thinking" size={56} className="mx-auto" /><p className="text-sm text-paper-ink2 mt-2">小麦正在为这个栏目挑文章，过一会儿再来看看</p></div>
         )}
         {hero && (
-          <button type="button" onClick={() => setSp({ item: hero.id })} className="block w-full text-left mt-4">
+          <button type="button" onClick={() => setSp({ item: hero.id }, { replace: true })} className="block w-full text-left mt-4">
             <span className={`block h-48 md:h-64 rounded-2xl overflow-hidden bg-gradient-to-br ${gradOf(hero.id)}`}>{hero.image && <SafeImg src={hero.image} className="w-full h-full object-cover" />}</span>
             <span className="block mag-serif text-[20px] md:text-[24px] font-black leading-snug text-paper-ink mt-3">{hero.title}</span>
             {(hero.one_line) && <span className="block text-[13px] text-paper-ink2 leading-relaxed mt-1">{hero.one_line}</span>}
@@ -128,7 +128,7 @@ export function ChannelFeed() {
         <ol className="mt-2">
           {rest.map((x, i) => (
             <li key={x.id} className="border-t border-paper-line">
-              <button type="button" onClick={() => setSp({ item: x.id })} className="w-full flex gap-3 py-3.5 text-left">
+              <button type="button" onClick={() => setSp({ item: x.id }, { replace: true })} className="w-full flex gap-3 py-3.5 text-left">
                 <span className="mag-serif text-[22px] font-black text-paper-line w-6 shrink-0 leading-none pt-0.5">{i + 2}</span>
                 <span className="flex-1 min-w-0">
                   <span className="block mag-serif text-[15.5px] font-bold leading-snug text-paper-ink">{x.title}</span>
@@ -149,7 +149,7 @@ export function ChannelFeed() {
         </button>
         {off && off.mine > 0 && <button type="button" onClick={() => nav(`/channels/${ch}/mine`)} className="w-full -mt-3 mb-6 text-xs text-paper-accent">我收下的 {off.mine} 篇 ›</button>}
       </div>
-      {openId && <ItemSheet id={openId} onClose={() => setSp({})} onChanged={() => { invalidate(key); invalidate("channels:list"); void load(true); }} />}
+      {openId && <ItemSheet id={openId} onClose={() => setSp({}, { replace: true })} onChanged={() => { invalidate(key); invalidate("channels:list"); void load(true); }} />}
     </Shell>
   );
 }
@@ -175,6 +175,8 @@ export function ItemSheet({ id, onClose, onChanged }: { id: string; onClose: () 
   const [step, setStep] = useState(0);            // 0 未开始 · 1~3 整理中 · 4 完成
   const [done, setDone] = useState<Awaited<ReturnType<typeof channelCollect>> | null>(null);
   useEffect(() => { channelItem(id).then(setD).catch(() => toast("这篇暂时打不开", "error")); }, [id]);
+  useEffect(() => { const k = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); }; window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
+  useEffect(() => { lockScroll(); return unlockScroll; }, []);
   const it = d?.item;
   const collected = !!it?.collected || !!done;
   const paras = (it?.digest || "").split(/\n+/).map((t) => t.trim()).filter(Boolean);
@@ -198,7 +200,7 @@ export function ItemSheet({ id, onClose, onChanged }: { id: string; onClose: () 
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end md:items-center justify-center" onClick={onClose}>
+    <div data-scroll-lock className="fixed inset-0 z-50 flex items-end md:items-center justify-center" onClick={onClose}>
       <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" />
       <div className="mag relative w-full md:max-w-2xl max-h-[94vh] overflow-y-auto bg-paper-card rounded-t-3xl md:rounded-3xl shadow-2xl" onClick={(e) => e.stopPropagation()}>
         {!it ? <div className="p-8"><div className="skeleton h-56 rounded-2xl" /><div className="skeleton h-6 rounded mt-4 w-2/3" /></div> : (
@@ -215,7 +217,7 @@ export function ItemSheet({ id, onClose, onChanged }: { id: string; onClose: () 
               <h2 className="mag-serif text-[25px] md:text-[30px] font-black leading-snug text-paper-ink mt-1.5">{it.title}</h2>
               {it.lang === "en" && it.title_orig !== it.title && <p className="text-xs italic text-paper-ink3 mt-1.5">原题：{it.title_orig}</p>}
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-paper-ink3 mt-2">
-                <span>{it.source}{it.lang === "en" ? " · 英文原文由小麦整理" : ""}</span>
+                <span>{it.source}{it.lang === "en" && it.kind !== "photo" ? " · 英文原文由小麦整理" : ""}</span>
                 <a href={it.link} target="_blank" rel="noreferrer" className="text-paper-accent">看原文 ›</a>
                 {d?.official && <button type="button" onClick={() => nav(`/channels/${it.channel}/official`)} className={`px-2 py-0.5 rounded-full ${OFF}`}>收在官方《{d.official.name.replace(/^\S+\s/, "")}》· {d.official.category}</button>}
               </div>
@@ -237,7 +239,7 @@ export function ItemSheet({ id, onClose, onChanged }: { id: string; onClose: () 
               {/* 原文选读：中文源是原文（带图），英文源是前几段节选 */}
               {it.body && (
                 <div className="mt-6 pt-4 border-t border-paper-line">
-                  <div className="text-[11px] font-bold tracking-wide text-paper-ink3">{it.lang === "zh" ? "原文" : "原文节选"} · {it.source}</div>
+                  <div className="text-[11px] font-bold tracking-wide text-paper-ink3">{it.kind === "photo" ? "图片说明" : it.lang === "zh" ? "原文" : "原文节选"} · {it.source}</div>
                   <div className="mt-2 space-y-3 text-[14.5px] leading-[1.9] text-paper-ink2">
                     {it.body.split(/\n+/).filter((t) => t.trim()).map((t, i) => {
                       const img = t.match(/^\s*\[\[img:(https?:[^\]\s]+)\]\]\s*$/);

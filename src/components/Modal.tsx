@@ -26,6 +26,16 @@ interface ModalProps {
   className?: string;
 }
 
+let LOCKS = 0;
+export function lockScroll() {
+  LOCKS++;
+  document.body.style.overflow = "hidden";
+}
+export function unlockScroll() {
+  LOCKS = Math.max(0, LOCKS - 1);
+  if (LOCKS === 0) document.body.style.overflow = "";
+}
+
 export default function Modal({
   open,
   onClose,
@@ -38,11 +48,12 @@ export default function Modal({
   footer = null,
   className = "",
 }: ModalProps) {
+  // 锁背景滚动：用计数器，多个弹窗叠着开 / 关的顺序不一致时也能正确解锁
+  // （原来各自记 prev 再还原，A 开 → B 开 → A 关 → B 关 会把 body 永远留在 hidden，页面就滑不动了）
   useEffect(() => {
     if (!open) return;
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => { document.body.style.overflow = prev; };
+    lockScroll();
+    return unlockScroll;
   }, [open]);
 
   if (!open) return null;
