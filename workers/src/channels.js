@@ -25,8 +25,19 @@ export const CHANNELS = [
     sources: ['https://www.quantamagazine.org/feed/'] },
   { key: 'photo', name: '摄影 · 光与瞬间', icon: '📷', desc: '构图、光线、好照片背后的故事', categories: ['光线', '构图', '街头', '人物', '自然'],
     sources: ['https://aperture.org/feed/', 'https://www.magnumphotos.com/feed/'], unsplash: true },
+  // 《心理》不单独抓源：各频道里小麦判断为心理 / 自我成长的好文章自动汇进来
+  { key: 'psy', name: '心理', icon: '🌱', desc: '情绪、关系、自我成长 · 从各频道汇集', categories: ['情绪', '关系', '自我', '习惯'],
+    sources: [], aggregate: true },
 ];
 const CH = Object.fromEntries(CHANNELS.map((c) => [c.key, c]));
+const FETCH_CHANNELS = CHANNELS.filter((c) => !c.aggregate);
+function psyCategory(o) {
+  const t = `${o.title_zh} ${o.one_line} ${(o.points || []).join(' ')}`;
+  if (/(关系|亲密|伴侣|恋爱|朋友|父母|孩子|家庭|婚姻|孤独)/.test(t)) return '关系';
+  if (/(习惯|睡眠|拖延|专注|运动|作息|自律)/.test(t)) return '习惯';
+  if (/(情绪|焦虑|抑郁|悲伤|愤怒|压力|恐惧|快乐|幸福)/.test(t)) return '情绪';
+  return '自我';
+}
 const UNSPLASH_QUERIES = [['light', '光线'], ['street photography', '街头'], ['portrait', '人物'], ['landscape', '自然'], ['minimal composition', '构图']];
 const BLACKLIST = /(八卦|明星|绯闻|促销|优惠|打折|折扣|秒杀|彩票|比分|股价|涨停|跌停|giveaway|sponsored|deal of the day|\bsale\b|coupon|horoscope)/i;
 
@@ -222,11 +233,25 @@ function pageContent(o, item) {
   ].filter(Boolean).join('\n\n');
 }
 
+// 写一条官方库页面；同名已存在返回 null
+async function writeOfficialPage(env, kbId, cats, o, n, review, deps) {
+  const now = Date.now();
+  const pageId = uuid();
+  const ins = await env.DB.prepare(`INSERT OR IGNORE INTO wiki_pages (id, kb_id, user_id, category_id, title, content, summary, is_system, created_at, updated_at,
+      source_item_id, source_url, source_name, source_lang, cover_url, quality, review_status) VALUES (?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,?)`)
+    .bind(pageId, kbId, SYSTEM_UID, cats.byName[o.category] || null, o.title_zh, pageContent(o, n), o.one_line, now, now,
+      n._id, n.link, String(n.source || '').slice(0, 60), isZh(n.title) ? 'zh' : 'en', n.image || null, o.quality, review).run();
+  if (!ins.meta?.changes) return null;
+  try { await deps.refreshPageVector(env, pageId); } catch {}
+  return pageId;
+}
+
 // ---------- 刷新一个频道 ----------
 export async function refreshChannel(env, ch, deps) {
   await ensureChannelSchema(env);
   const c = CH[ch];
   if (!c) return { ok: false, error: 'unknown channel' };
+  if (c.aggregate) { await ensureOfficialKb(env, ch); return { ok: true, channel: ch, note: '《心理》不单独抓源，由其他频道的心理类好文章汇入', fetched: 0, fresh: 0, organized: 0, official: 0, errors: [] }; }
   const kbId = await ensureOfficialKb(env, ch);
   const cats = await categoryMap(env, kbId);
   const today = bjDay();
@@ -282,15 +307,18 @@ export async function refreshChannel(env, ch, deps) {
     const status = goOfficial ? 'official' : o.quality >= QUALITY_SHOW ? 'review' : 'low';
     let pageId = null;
     if (goOfficial) {
-      pageId = uuid();
-      const ins = await env.DB.prepare(`INSERT OR IGNORE INTO wiki_pages (id, kb_id, user_id, category_id, title, content, summary, is_system, created_at, updated_at,
-          source_item_id, source_url, source_name, source_lang, cover_url, quality, review_status) VALUES (?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,?)`)
-        .bind(pageId, kbId, SYSTEM_UID, cats.byName[o.category] || null, o.title_zh, pageContent(o, n), o.one_line, now, now,
-          n._id, n.link, String(n.source || '').slice(0, 60), isZh(n.title) ? 'zh' : 'en', image || null, o.quality, 'auto').run();
-      if (ins.meta?.changes) {
+      pageId = await writeOfficialPage(env, kbId, cats, o, { ...n, image }, 'auto', deps);
+      if (pageId) {
         officialToday++; log.official++;
-        try { await deps.refreshPageVector(env, pageId); } catch {}
-      } else pageId = null;   // 同名条目已存在
+        if (o.psy && ch !== 'psy') {
+          try {
+            const psyKb = await ensureOfficialKb(env, 'psy');
+            const psyCats = await categoryMap(env, psyKb);
+            const pp = await writeOfficialPage(env, psyKb, psyCats, { ...o, category: psyCategory(o) }, { ...n, image }, 'auto', deps);
+            if (pp) log.psy = (log.psy || 0) + 1;
+          } catch (e) { log.errors.push('psy: ' + e.message); }
+        }
+      }
     }
     await env.DB.prepare(`INSERT OR IGNORE INTO channel_items (id, channel, day, first_seen, pub_ts, title_orig, link, source, lang,
         title_zh, one_line, points, why, category, quality, image, summary_raw, status, official_page_id, psy) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
@@ -324,7 +352,7 @@ export async function refreshChannel(env, ch, deps) {
 export async function refreshChannelsCron(env, deps) {
   try {
     await ensureChannelSchema(env);
-    const ch = CHANNELS[new Date().getUTCHours() % CHANNELS.length].key;
+    const ch = FETCH_CHANNELS[new Date().getUTCHours() % FETCH_CHANNELS.length].key;
     const r = await refreshChannel(env, ch, deps);
     // 原文摘要 7 天后清除，只留我们自己写的要点
     await env.DB.prepare('UPDATE channel_items SET summary_raw=NULL WHERE day < ? AND summary_raw IS NOT NULL').bind(bjDay(Date.now(), POOL_DAYS)).run();
@@ -381,10 +409,12 @@ export async function handleChannelFeed(request, env, params, ctx, deps) {
   const ch = params.ch;
   if (!CH[ch]) return deps.json({ error: 'unknown channel' }, 404);
   await ensureChannelSchema(env);
-  const r = await env.DB.prepare("SELECT * FROM channel_items WHERE channel=? AND status IN ('official','review','shown') ORDER BY COALESCE(pub_ts, first_seen) DESC LIMIT 60").bind(ch).all();
+  const sel = "SELECT * FROM channel_items WHERE channel=? AND status IN ('official','review','shown') ORDER BY COALESCE(pub_ts, first_seen) DESC LIMIT 60";
+  const selPsy = "SELECT * FROM channel_items WHERE psy=1 AND status='official' ORDER BY COALESCE(pub_ts, first_seen) DESC LIMIT 60";
+  const r = CH[ch].aggregate ? await env.DB.prepare(selPsy).all() : await env.DB.prepare(sel).bind(ch).all();
   let rows = r.results || [];
   // 第一次打开、池子是空的：现场刷一次（之后都走定时任务）
-  if (!rows.length) {
+  if (!rows.length && !CH[ch].aggregate) {
     try { await refreshChannel(env, ch, deps); } catch (e) { console.warn('[channels] first refresh fail:', e.message); }
     rows = (await env.DB.prepare("SELECT * FROM channel_items WHERE channel=? AND status IN ('official','review','shown') ORDER BY COALESCE(pub_ts, first_seen) DESC LIMIT 60").bind(ch).all()).results || [];
   }
@@ -512,4 +542,76 @@ export async function handleAdminChannelRefresh(request, env, params, ctx, deps)
   const ch = q.get('ch');
   if (!CH[ch]) return deps.json({ error: 'unknown channel', channels: CHANNELS.map((c) => c.key) }, 400);
   return deps.json(await refreshChannel(env, ch, deps));
+}
+
+// 抽查：GET 列出待审（0.5~0.7）和最近自动入库的；POST { id, action: approve | reject }
+// approve：待审 → 进官方库；reject：已入库 → 从官方库撤下（已被用户收下的副本不动）/ 待审 → 不再显示
+export async function handleAdminChannelReview(request, env, params, ctx, deps) {
+  const q = new URL(request.url).searchParams;
+  const key = request.headers.get('X-Admin-Key') || q.get('key');
+  if (!env.ADMIN_KEY) return deps.json({ error: 'admin_key_not_configured' }, 503);
+  if (key !== env.ADMIN_KEY) return deps.json({ error: 'forbidden' }, 403);
+  await ensureChannelSchema(env);
+  if (request.method === 'GET') {
+    const ch = q.get('ch');
+    const where = ch && CH[ch] ? 'AND channel=?' : '';
+    const bind = ch && CH[ch] ? [ch] : [];
+    const review = (await env.DB.prepare(`SELECT * FROM channel_items WHERE status='review' ${where} ORDER BY first_seen DESC LIMIT 60`).bind(...bind).all()).results || [];
+    const auto = (await env.DB.prepare(`SELECT * FROM channel_items WHERE status='official' ${where} ORDER BY first_seen DESC LIMIT 40`).bind(...bind).all()).results || [];
+    const stats = (await env.DB.prepare('SELECT channel, status, COUNT(*) AS n FROM channel_items GROUP BY channel, status').all()).results || [];
+    return deps.json({ review: review.map((r) => itemOut(r, false)), auto: auto.map((r) => itemOut(r, false)), stats, channels: CHANNELS.map((c) => ({ key: c.key, name: c.name })) });
+  }
+  const { id, action } = await readBody(request);
+  const r = await env.DB.prepare('SELECT * FROM channel_items WHERE id=?').bind(id || '').first();
+  if (!r) return deps.json({ error: 'not found' }, 404);
+  if (action === 'approve') {
+    if (r.official_page_id) return deps.json({ ok: true, already: true });
+    const kbId = await ensureOfficialKb(env, r.channel);
+    const cats = await categoryMap(env, kbId);
+    let points = []; try { points = JSON.parse(r.points || '[]'); } catch {}
+    const o = { title_zh: r.title_zh || r.title_orig, one_line: r.one_line || '', points, why: r.why || '', category: r.category, quality: r.quality };
+    const pid = await writeOfficialPage(env, kbId, cats, o, { _id: r.id, link: r.link, source: r.source, title: r.title_orig, image: r.image }, 'approved', deps);
+    if (!pid) return deps.json({ error: '官方库里已有同名条目' }, 409);
+    await env.DB.prepare("UPDATE channel_items SET status='official', official_page_id=? WHERE id=?").bind(pid, r.id).run();
+    return deps.json({ ok: true, page_id: pid });
+  }
+  if (action === 'reject') {
+    if (r.official_page_id) await env.DB.prepare("DELETE FROM wiki_pages WHERE id=? AND user_id=?").bind(r.official_page_id, SYSTEM_UID).run();
+    await env.DB.prepare("UPDATE channel_items SET status='rejected', official_page_id=NULL WHERE id=?").bind(r.id).run();
+    return deps.json({ ok: true });
+  }
+  return deps.json({ error: 'action 只能是 approve / reject' }, 400);
+}
+
+// POST /api/channels/:ch/ask { question } —— 「只问官方库」：只在这个官方库里找答案，不碰用户日记
+export async function handleChannelAsk(request, env, params, ctx, deps) {
+  const user = await deps.authUser(request, deps.jwtSecrets(env));
+  if (!user) return deps.json({ error: 'unauthorized' }, 401);
+  const ch = params.ch;
+  if (!CH[ch]) return deps.json({ error: 'unknown channel' }, 404);
+  await ensureChannelSchema(env);
+  const { question } = await readBody(request);
+  const q = String(question || '').trim().slice(0, 300);
+  if (!q) return deps.json({ error: 'question required' }, 400);
+  const kbId = await ensureOfficialKb(env, ch);
+  const c = CH[ch];
+  let qVec = null;
+  try { qVec = await deps.embedText(env, q); } catch {}
+  const rows = (await env.DB.prepare("SELECT id, title, summary, content, vector, source_name, source_url FROM wiki_pages WHERE kb_id=? AND user_id=? AND (review_status IS NULL OR review_status != 'rejected') ORDER BY created_at DESC LIMIT 400").bind(kbId, SYSTEM_UID).all()).results || [];
+  const words = q.replace(/[？?。，,！!]/g, ' ').split(/\s+/).filter((w) => w.length >= 2);
+  const scored = rows.map((p) => {
+    let v = 0;
+    if (qVec && p.vector) { try { v = deps.cosineSimilarity(qVec, deps.jsonToFloat32(p.vector)); } catch {} }
+    const text = `${p.title} ${p.summary || ''}`;
+    const kw = words.length ? words.filter((w) => text.includes(w)).length / words.length : 0;
+    return { ...p, score: 0.75 * v + 0.25 * kw, v, kw };
+  }).filter((p) => p.v >= 0.45 || p.kw >= 0.5).sort((a, b) => b.score - a.score).slice(0, 4);
+  const sources = scored.map((p) => ({ kind: 'official', page_id: p.id, title: p.title, summary: (p.summary || '').slice(0, 120), source_name: p.source_name || '', source_url: p.source_url || '' }));
+  if (!scored.length) return deps.json({ answer: `官方《${c.name}》里暂时还没有和这个相关的内容，换个问法试试，或者过几天小麦整理了更多再来问～`, sources: [] });
+  const context = scored.map((p, i) => `[${i + 1}] ${p.title}\n${String(p.content || '').slice(0, 600)}`).join('\n\n');
+  const sys = deps.xiaomaiSystem('wiki', { extra: `用户在问官方知识库《${c.name}》。只根据下面这几条资料回答，资料里没有的就说不知道，不编造；回答 150 字以内，结尾用 [1][2] 标出用到的资料。不要提到用户的日记。\n\n${context}` });
+  let answer = '';
+  try { answer = String(await deps.callLLM(env, [{ role: 'system', content: sys }, { role: 'user', content: q }], 500) || '').replace(/<think>[\s\S]*?<\/think>/g, '').trim(); } catch {}
+  if (!answer) answer = '小麦这会儿有点忙，先看看下面这几条相关的吧：';
+  return deps.json({ answer, sources });
 }

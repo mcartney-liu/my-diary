@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
-  listChannels, channelFeed, channelItem, channelCollect, channelOfficial, channelMine,
+  listChannels, channelFeed, channelItem, channelCollect, channelOfficial, channelMine, channelAsk,
+  type OfficialAskSource,
   type ChannelCard, type ChannelDiaryRef, type OfficialPage, type MyChannelPage, type KbHead,
 } from "../api";
 import { cachedGet, peek, invalidate } from "../dataCache";
@@ -158,14 +159,14 @@ function ItemSheet({ id, onClose, onChanged }: { id: string; onClose: () => void
       <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" />
       <div className="relative w-full md:max-w-2xl max-h-[90vh] overflow-y-auto bg-paper-card rounded-t-3xl md:rounded-3xl shadow-2xl" onClick={(e) => e.stopPropagation()}>
         {!it ? <div className="p-8"><div className="skeleton h-40 rounded-2xl" /></div> : (
-          <div className="pb-24">
+          <div>
             {it.image ? <SafeImg src={it.image} className="w-full h-56 object-cover" /> : <div className={`w-full h-28 bg-gradient-to-br ${gradOf(it.id)}`} />}
             {it.kind === "photo" && it.image_credit && (
               <div className="px-5 pt-2 text-[11px] text-paper-ink3">📷 <a href={it.image_credit_url} target="_blank" rel="noreferrer" className="underline">{it.image_credit}</a> on <a href={it.link} target="_blank" rel="noreferrer" className="underline">Unsplash</a></div>
             )}
             <div className="px-5 pt-4">
               <h2 className="text-xl font-bold text-paper-ink leading-snug">{it.title}</h2>
-              {it.lang === "en" && it.title_orig !== it.title && <p className="text-xs text-paper-ink3 mt-1">{it.title_orig}</p>}
+              {it.lang === "en" && it.title_orig !== it.title && <p className="text-xs text-paper-ink3 mt-1">原题：{it.title_orig}</p>}
               <p className="text-xs text-paper-ink3 mt-1">来源：{it.source}{it.lang === "en" ? "（英文）" : ""} · <a href={it.link} target="_blank" rel="noreferrer" className="text-paper-accent">看原文 ›</a></p>
               {d?.official && (
                 <button type="button" onClick={() => nav(`/channels/${it.channel}/official`)} className={`mt-3 w-full flex items-center gap-2 rounded-xl px-3 py-2 text-xs ${OFF}`}>
@@ -177,7 +178,7 @@ function ItemSheet({ id, onClose, onChanged }: { id: string; onClose: () => void
                 <div className="section-label mt-4 mb-2">小麦划的重点</div>
                 <ul className="rounded-2xl bg-paper-surface border border-paper-line/60 px-4 py-3 space-y-1.5 text-sm text-paper-ink list-disc pl-8">{it.points.map((p, i) => <li key={i}>{p}</li>)}</ul>
               </>)}
-              {it.why && <p className="mt-3 text-sm text-paper-ink2">💡 {it.why}</p>}
+              {it.why && <p className="mt-3 text-sm text-paper-ink2">💡 为什么值得读：{it.why}</p>}
               {d && d.related.length > 0 && (
                 <div className="mt-4 flex gap-2 items-start rounded-2xl bg-amber-50/80 border border-amber-100 px-3 py-2.5">
                   <Xiaomai mood="happy" size={30} />
@@ -203,7 +204,7 @@ function ItemSheet({ id, onClose, onChanged }: { id: string; onClose: () => void
                 </div>
               )}
             </div>
-            <div className="fixed md:absolute left-0 right-0 bottom-0 px-4 py-3 bg-gradient-to-t from-paper-card via-paper-card to-transparent flex gap-2">
+            <div className="sticky bottom-0 left-0 right-0 px-4 pt-6 pb-3 bg-gradient-to-t from-paper-card via-paper-card to-transparent flex gap-2">
               <button type="button" onClick={onClose} className="btn-secondary !h-11 !px-4 rounded-full">关闭</button>
               {collected ? (
                 <button type="button" onClick={() => nav(`/channels/${it.channel}/mine`)} className="btn-secondary flex-1 !h-11 rounded-full !text-paper-accent">✓ 已收进我的 · 去看看 ›</button>
@@ -252,7 +253,8 @@ export function ChannelOfficial() {
   return (
     <Shell title="官方知识库" back={() => nav(`/channels/${ch}`)}>
       {!d ? <div className="skeleton h-40 rounded-3xl mt-2" /> : (<>
-        <KbHeader kb={d.kb} official sub="小麦每天从频道里挑选、整理，大家共享" />
+        <KbHeader kb={d.kb} official sub={ch === "psy" ? "从各频道里汇集的情绪、关系、自我成长好文章" : "小麦每天从频道里挑选、整理，大家共享"} />
+        <OfficialAsk ch={ch} name={d.kb.title} />
         <div className="flex gap-1.5 flex-wrap mb-3">
           <button type="button" onClick={() => setCat("")} className={`chip ${!cat ? "chip-on" : ""}`}>全部</button>
           {d.kb.categories.map((c) => <button key={c.name} type="button" onClick={() => setCat(c.name)} className={`chip ${cat === c.name ? "chip-on" : ""}`}>{c.name} {c.count}</button>)}
@@ -277,6 +279,41 @@ export function ChannelOfficial() {
         <div className="text-center mt-3"><button type="button" onClick={() => nav(`/channels/${ch}/mine`)} className="text-xs text-paper-accent">去看我的知识库 ›</button></div>
       </>)}
     </Shell>
+  );
+}
+
+// 「只问官方库」：只在这个官方库里找答案，不看你的日记
+function OfficialAsk({ ch, name }: { ch: string; name: string }) {
+  const [q, setQ] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [res, setRes] = useState<{ q: string; answer: string; sources: OfficialAskSource[] } | null>(null);
+  async function ask() {
+    const question = q.trim();
+    if (!question || busy) return;
+    setBusy(true);
+    try { const r = await channelAsk(ch, question); setRes({ q: question, ...r }); setQ(""); }
+    catch { toast("小麦这会儿有点忙，稍后再试", "error"); } finally { setBusy(false); }
+  }
+  return (
+    <div className={`rounded-2xl p-3 mb-3 ${OFF}`}>
+      <div className="flex gap-2">
+        <input value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void ask(); }}
+          placeholder={`只问${name.replace(/^\S+\s/, "官方《")}》…（不看你的日记）`}
+          className="flex-1 min-w-0 rounded-full bg-white/80 px-3 py-2 text-sm text-paper-ink outline-none" />
+        <button type="button" disabled={busy || !q.trim()} onClick={ask} className="shrink-0 rounded-full bg-[#3d5166] text-white text-sm px-4 disabled:opacity-50">{busy ? "…" : "问"}</button>
+      </div>
+      {res && (
+        <div className="mt-3 rounded-xl bg-white/85 p-3 text-sm text-paper-ink">
+          <div className="text-xs text-paper-ink3 mb-1">问：{res.q}</div>
+          <div className="flex gap-2 items-start"><Xiaomai mood="happy" size={24} /><p className="whitespace-pre-wrap flex-1">{res.answer}</p></div>
+          {res.sources.length > 0 && (
+            <ol className="mt-2 space-y-1 text-xs text-paper-ink2 list-decimal pl-5">
+              {res.sources.map((s) => <li key={s.page_id}>{s.title}{s.source_url && <a href={s.source_url} target="_blank" rel="noreferrer" className="ml-1 text-paper-accent">原文 ›</a>}</li>)}
+            </ol>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -336,17 +373,17 @@ export function ChannelsEntry() {
   return (
     <section className="card px-4 py-3.5">
       <div className="flex items-center gap-2 mb-2.5">
-        <span className="section-label flex-1">📡 今日灵感 · 频道</span>
+        <span className="section-label flex-1">📚 好内容 · 收进你的知识库</span>
         <button type="button" onClick={() => nav("/channels")} className="text-xs text-paper-accent">全部频道 ›</button>
       </div>
-      <div className="flex gap-2 overflow-x-auto no-scrollbar -mx-1 px-1">
+      <div className="flex gap-2 overflow-x-auto no-scrollbar -mx-1 px-1 lg:grid lg:grid-cols-3 lg:overflow-visible">
         {list.map((c) => (
           <button key={c.key} type="button" onClick={() => nav("/channels/" + c.key)}
-            className={`relative shrink-0 w-32 h-24 rounded-2xl overflow-hidden text-left text-white p-2.5 flex flex-col justify-end bg-gradient-to-br ${gradOf(c.key)}`}>
+            className={`relative shrink-0 w-32 lg:w-auto h-24 rounded-2xl overflow-hidden text-left text-white p-2.5 flex flex-col justify-end bg-gradient-to-br ${gradOf(c.key)}`}>
             {c.cover && <SafeImg src={c.cover} className="absolute inset-0 w-full h-full object-cover" />}
             <span className="absolute inset-0 bg-gradient-to-b from-transparent to-black/60" />
             <span className="relative z-10 text-[13px] font-semibold leading-tight">{c.icon} {c.name}</span>
-            <span className="relative z-10 text-[10px] opacity-90">官方 {c.official}{c.mine ? ` · 我的 ${c.mine}` : ""}</span>
+            <span className="relative z-10 text-[10px] opacity-90">{c.official ? `已整理 ${c.official} 篇` : "小麦整理中…"}{c.mine ? ` · 我收了 ${c.mine}` : ""}</span>
           </button>
         ))}
       </div>

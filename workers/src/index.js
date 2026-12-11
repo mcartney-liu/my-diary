@@ -44,7 +44,7 @@ import {
 } from "./wiki.js";
 import {
   refreshChannelsCron, handleChannels, handleChannelFeed, handleChannelItem, handleChannelCollect,
-  handleChannelOfficial, handleChannelMine, handleAdminChannelRefresh,
+  handleChannelOfficial, handleChannelMine, handleAdminChannelRefresh, handleAdminChannelReview, handleChannelAsk,
 } from "./channels.js";
 
 const ALLOWED_ORIGINS = [
@@ -185,7 +185,10 @@ export default {
       ["GET",    "/api/channels/:ch",             (r, e, _s, p, c) => handleChannelFeed(r, e, p, c, channelDeps())],
       ["GET",    "/api/channels/:ch/official",    (r, e, _s, p, c) => handleChannelOfficial(r, e, p, c, channelDeps())],
       ["GET",    "/api/channels/:ch/mine",        (r, e, _s, p, c) => handleChannelMine(r, e, p, c, channelDeps())],
+      ["POST",   "/api/channels/:ch/ask",         (r, e, _s, p, c) => handleChannelAsk(r, e, p, c, channelDeps())],
       ["POST",   "/api/admin/channels/refresh",   (r, e, _s, p, c) => handleAdminChannelRefresh(r, e, p, c, channelDeps())],
+      ["GET",    "/api/admin/channels/review",    (r, e, _s, p, c) => handleAdminChannelReview(r, e, p, c, channelDeps())],
+      ["POST",   "/api/admin/channels/review",    (r, e, _s, p, c) => handleAdminChannelReview(r, e, p, c, channelDeps())],
       ["GET",    "/api/news",            handleNews],
       ["GET",    "/api/xiaomai/activity", handleXiaomaiActivity],
       ["GET",    "/api/news/days",       handleNewsDays],
@@ -318,7 +321,7 @@ export default {
 // 📡 channels.js 需要的工具函数（传进去，避免循环引用）
 function channelDeps() {
   return { authUser, jwtSecrets, json, callLLM, parseLLMJson, newsPlain, fetchNewsSource, xiaomaiSystem,
-    refreshPageVector, cosineSimilarity, jsonToFloat32, dblog };
+    refreshPageVector, cosineSimilarity, jsonToFloat32, dblog, embedText };
 }
 
 // ====== 内存限流（Worker isolate 内滑动窗口，重启即清空） ======
@@ -4007,6 +4010,8 @@ async function refreshNewsChannel(env, channel, ctx) {
 
 // 定时任务：所有配了来源的频道都在后台准备好（用户打开时直接读）
 async function refreshAllNewsChannels(env) {
+  // 📡 旧 7 频道已迁到新频道（channels.js），后台不再刷新；设 NEWS_LEGACY_REFRESH=true 可临时恢复
+  if (String(env.NEWS_LEGACY_REFRESH || '') !== 'true') return;
   for (const ch of NEWS_CHANNELS) {
     if (ch === 'quote' || !newsSourceList(env, ch).length) continue;
     try { await refreshNewsChannel(env, ch); } catch (e) { console.warn('[cron] news refresh fail:', ch, e.message); }

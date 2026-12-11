@@ -206,7 +206,9 @@ export default function TodayPage({ diaries }: Props) {
   const [showPlaza, setShowPlaza] = useState(false);
   const saveSubscribed = (list: NewsChannel[]) => { setSubscribed(list); try { localStorage.setItem("mydiary.today.channels", JSON.stringify(list)); } catch {} };
   // 今天页显示的频道 = 后端可用 ∩ 用户订阅（当前频道即使没订阅也保留，比如心情不好时自动切到心理）
-  const shownChannels = channels.filter((c) => !subscribed || subscribed.includes(c) || c === channel);
+  // 📡 旧 7 频道已迁到新频道（/channels），这里只留「每日微语」
+  const shownChannels = channels.filter((c) => c === "quote");
+  useEffect(() => { if (channel !== "quote") setChannel("quote"); }, [channel]);
   const newsCacheRef = useRef<Record<string, NewsData>>({});
   // 其他频道只预取一次
   const prefetchedRef = useRef(false);

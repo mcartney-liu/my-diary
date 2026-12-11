@@ -848,3 +848,7 @@ export function channelOfficial(ch: string, category?: string) {
   return request<{ kb: KbHead; pages: OfficialPage[] }>("/api/channels/" + ch + "/official" + (category ? "?category=" + encodeURIComponent(category) : ""));
 }
 export function channelMine(ch: string) { return request<{ kb: KbHead | null; pages: MyChannelPage[]; insight: string }>("/api/channels/" + ch + "/mine"); }
+export interface OfficialAskSource { kind: "official"; page_id: string; title: string; summary: string; source_name: string; source_url: string }
+export function channelAsk(ch: string, question: string) {
+  return request<{ answer: string; sources: OfficialAskSource[] }>("/api/channels/" + ch + "/ask", { method: "POST", body: JSON.stringify({ question }) });
+}
