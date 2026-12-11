@@ -37,10 +37,23 @@ export default function AdminChannelsPage() {
     catch (e: any) { setMsg(c + " 刷新失败：" + e.message); } finally { setBusy(""); }
   }
 
+  // 每篇的明细：RSS 多少字 / 读原文结果 / 正文多少字 / AI 返回多少字 / 导读多少字 / 失败原因
+  const [diags, setDiags] = useState<any[]>([]);
   async function redo() {
     setBusy("redo"); setMsg("正在给没有导读的文章补上（每次 3 篇）…");
-    try { const r = await call("POST", "/api/admin/channels/redo?limit=3" + (ch ? "&ch=" + ch : "")); setMsg(`补好 ${r.done} 篇，还剩 ${r.left} 篇${r.left ? "，再点一次继续" : ""}`); await load(); }
-    catch (e: any) { setMsg("补导读失败：" + e.message); } finally { setBusy(""); }
+    try {
+      const r = await call("POST", "/api/admin/channels/redo?limit=3" + (ch ? "&ch=" + ch : ""));
+      setDiags(r.items || []);
+      setMsg(`补好 ${r.done} 篇，还剩 ${r.left} 篇${r.left ? "，再点一次继续" : ""}（明细见下方）`); await load();
+    } catch (e: any) { setMsg("补导读失败：" + e.message); } finally { setBusy(""); }
+  }
+  async function promote() {
+    setBusy("promote"); setMsg("正在从频道里挑好文章升进专栏（每次最多 3 篇，可能要 1 分钟）…");
+    try {
+      const r = await call("POST", "/api/admin/channels/promote?limit=3");
+      setDiags(r.items || []);
+      setMsg(`升进专栏 ${r.promoted} 篇，每日一图 ${r.photos} 张，正文太短跳过 ${r.skipped} 篇${r.errors?.length ? "；错误：" + r.errors.join(" | ") : ""}`); await load();
+    } catch (e: any) { setMsg("升格失败：" + e.message); } finally { setBusy(""); }
   }
 
   if (!key) return (
@@ -61,6 +74,7 @@ export default function AdminChannelsPage() {
       <div className="max-w-5xl mx-auto">
         <div className="flex items-center gap-3 mb-4">
           <h1 className="text-lg font-semibold text-paper-ink flex-1">🔍 频道抽查</h1>
+          <button type="button" disabled={!!busy} onClick={promote} className="btn-secondary !h-8 !text-xs disabled:opacity-50">{busy === "promote" ? "升格中…" : "⬆️ 从频道升格"}</button>
           <button type="button" disabled={!!busy} onClick={redo} className="btn-secondary !h-8 !text-xs disabled:opacity-50">{busy === "redo" ? "补导读中…" : "📝 补导读"}</button>
           <button type="button" className="text-xs text-paper-ink3" onClick={() => { localStorage.removeItem(KEY); setKey(""); }}>退出</button>
         </div>
@@ -79,6 +93,24 @@ export default function AdminChannelsPage() {
           </table>
         </div>
         {msg && <div className="card p-3 text-xs text-paper-ink2 mb-3 break-all">{msg}</div>}
+        {diags.length > 0 && (
+          <div className="card p-3 mb-3 overflow-x-auto">
+            <table className="text-[11px] w-full">
+              <thead><tr className="text-paper-ink3 text-left"><th className="p-1">文章</th><th>RSS 字数</th><th>读原文</th><th>给 AI 的正文</th><th>AI① 返回</th><th>AI② 返回</th><th>导读</th><th>问题</th></tr></thead>
+              <tbody>
+                {diags.map((d, i) => (
+                  <tr key={i} className="border-t border-paper-line/60 align-top">
+                    <td className="p-1 max-w-[220px]">{d.title}{d.from ? <span className="text-paper-ink3"> · 来自频道 {d.from}</span> : null}</td>
+                    <td>{d.rss ?? "-"}</td><td className="max-w-[160px]">{d.fetch ?? "-"}</td><td>{d.body ?? "-"}</td>
+                    <td>{d.ai1 ?? "-"}</td><td>{d.ai2 ?? "-"}</td>
+                    <td className={d.digest >= 300 ? "text-paper-accent font-bold" : "text-amber-700"}>{d.digest ?? 0}</td>
+                    <td className="text-amber-700 max-w-[200px]">{d.fail || ""}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
         <div className="flex flex-wrap gap-1.5 mb-3">
           <button type="button" onClick={() => setTab("review")} className={`chip ${tab === "review" ? "chip-on" : ""}`}>待审（0.5–0.7）{d?.review.length ?? ""}</button>
           <button type="button" onClick={() => setTab("auto")} className={`chip ${tab === "auto" ? "chip-on" : ""}`}>最近自动入库 {d?.auto.length ?? ""}</button>

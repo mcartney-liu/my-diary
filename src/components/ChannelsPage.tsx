@@ -12,9 +12,8 @@ import Xiaomai from "./Xiaomai";
 import BottomDock from "./BottomDock";
 import { useIsPc } from "../layoutMode";
 import Modal from "./Modal";
-import NewsDetailSheet from "./NewsDetailSheet";
 import { fetchNews, readNewsLocal, openEditorWith } from "../newsMeta";
-import { trackNews, type NewsData, type NewsItem } from "../api";
+import { type NewsData } from "../api";
 
 // 📡 灵感 · 频道（一期）：频道广场 → 频道页 → 文章页（收进我的）→ 官方库 / 我的库
 // 颜色：蓝灰 = 官方知识库（共享、只读）；绿色 = 我的知识库（私密、连着日记）
@@ -53,8 +52,8 @@ export function ChannelsHome() {
   const [list, setList] = useState<ChannelCard[] | null>(() => peek<{ channels: ChannelCard[] }>("channels:list")?.channels ?? null);
   useEffect(() => { cachedGet("channels:list", listChannels, { ttl: 5 * 60_000 }).then((r) => setList(r.channels)).catch(() => setList([])); }, []);
   return (
-    <Shell title="今日灵感 · 频道" back={() => nav("/")}>
-      <p className="text-sm text-paper-ink2 mt-1 mb-4">好内容收下来，会变成你的知识库。蓝灰是大家共享的官方库，绿色是你自己的。</p>
+    <Shell title="专栏" back={() => nav("/")}>
+      <p className="text-sm text-paper-ink2 mt-1 mb-4">小麦精选、写了导读的文章。蓝灰是大家共享的官方库，绿色是你收下的。</p>
       {list === null ? (
         <div className="grid grid-cols-2 gap-3">{[0, 1, 2, 3].map((k) => <div key={k} className="skeleton h-32 rounded-2xl" />)}</div>
       ) : (
@@ -103,7 +102,7 @@ export function ChannelFeed() {
     <Shell title="" back={() => nav(-1)}>
       <div className="mag">
         <div className="pt-1">
-          <div className="text-[11px] tracking-[0.2em] text-paper-ink3">栏目</div>
+          <div className="text-[11px] tracking-[0.2em] text-paper-ink3">专栏</div>
           <h1 className="mag-serif text-[28px] font-black text-paper-ink leading-tight mt-0.5">{c ? c.name : "　"}</h1>
           {c && <p className="text-[13px] text-paper-ink2 mt-1">{c.desc}</p>}
         </div>
@@ -231,8 +230,23 @@ export function ItemSheet({ id, onClose, onChanged }: { id: string; onClose: () 
               ) : (
                 <>
                   {it.one_line && <p className="mag-serif text-[17px] leading-[1.8] text-paper-ink mt-5">{it.one_line}</p>}
-                  {it.kind !== "photo" && <p className="mt-3 text-xs text-paper-ink3">这篇小麦还没写导读，完整内容可以点「看原文」</p>}
+                  {it.kind !== "photo" && !it.body && <p className="mt-3 text-xs text-paper-ink3">这篇小麦还没写导读，完整内容可以点「看原文」</p>}
                 </>
+              )}
+
+              {/* 原文选读：中文源是原文（带图），英文源是前几段节选 */}
+              {it.body && (
+                <div className="mt-6 pt-4 border-t border-paper-line">
+                  <div className="text-[11px] font-bold tracking-wide text-paper-ink3">{it.lang === "zh" ? "原文" : "原文节选"} · {it.source}</div>
+                  <div className="mt-2 space-y-3 text-[14.5px] leading-[1.9] text-paper-ink2">
+                    {it.body.split(/\n+/).filter((t) => t.trim()).map((t, i) => {
+                      const img = t.match(/^\s*\[\[img:(https?:[^\]\s]+)\]\]\s*$/);
+                      if (img) return <SafeImg key={i} src={img[1]} className="w-full rounded-xl" />;
+                      return <p key={i}>{t.replace(/\[\[img:[^\]]*\]\]/g, "")}</p>;
+                    })}
+                  </div>
+                  <a href={it.link} target="_blank" rel="noreferrer" className="inline-block mt-2 text-xs text-paper-accent">{it.lang === "zh" ? "去原网页看完整版 ›" : "读英文全文 ›"}</a>
+                </div>
               )}
 
               {it.points.length > 0 && (
@@ -460,21 +474,17 @@ export default ChannelsHome;
 //   封面主文（导读 ≥250 字、质量 ≥0.7、有大图）+ 今日一图 + 一个小知识 + 每日微语
 //   不放频道标签和列表；栏目在「全部栏目」里。新闻在卡片外单独一行，默认不开
 const SUBS_KEY = "mydiary.insp.subs";
-const NEWS_ON_KEY = "mydiary.insp.news";
 type Issue = Awaited<ReturnType<typeof inspirationToday>>;
-export function InspirationCard({ lowMood = false }: { lowMood?: boolean }) {
+// lowMood 暂时不影响专栏（专栏本来就偏轻松、生活向）；保留参数，方便以后按心情换封面
+export function InspirationCard(_props: { lowMood?: boolean }) {
   const nav = useNavigate();
   const [list, setList] = useState<ChannelCard[] | null>(() => peek<{ channels: ChannelCard[] }>("channels:list")?.channels ?? null);
   const [subs, setSubs] = useState<string[] | null>(() => { try { const v = JSON.parse(localStorage.getItem(SUBS_KEY) || "null"); return Array.isArray(v) ? v : null; } catch { return null; } });
-  const [newsOn, setNewsOn] = useState(() => { try { return localStorage.getItem(NEWS_ON_KEY) === "1"; } catch { return false; } });
   const subsKey = (subs ?? []).join(",");
   const issueKey = "insp:issue:" + subsKey;
   const [issue, setIssue] = useState<Issue | null>(() => peek<Issue>(issueKey) ?? null);
   const [quote, setQuote] = useState<NewsData | null>(() => readNewsLocal("quote"));
-  const [news, setNews] = useState<NewsData | null>(null);
   const [open, setOpen] = useState<string | null>(null);
-  const [newsItem, setNewsItem] = useState<NewsItem | null>(null);
-  const [newsList, setNewsList] = useState(false);
   const [plaza, setPlaza] = useState(false);
 
   useEffect(() => { cachedGet("channels:list", listChannels, { ttl: 5 * 60_000 }).then((r) => setList(r.channels)).catch(() => setList([])); }, []);
@@ -483,11 +493,9 @@ export function InspirationCard({ lowMood = false }: { lowMood?: boolean }) {
     setIssue(peek<Issue>(issueKey) ?? null);
     cachedGet(issueKey, () => inspirationToday(subs ?? []), { ttl: 10 * 60_000 }).then(setIssue).catch(() => setIssue({ no: 0, day: "", degraded: true, cover: null, photo: null, fact: null, why: "" }));
   }, [issueKey]);
-  useEffect(() => { if (newsOn && !lowMood) fetchNews("news").then(setNews).catch(() => {}); }, [newsOn, lowMood]);
 
   const effSubs = subs ?? (list ?? []).map((c) => c.key);
   const saveSubs = (next: string[]) => { setSubs(next); try { localStorage.setItem(SUBS_KEY, JSON.stringify(next)); } catch {} };
-  const toggleNews = () => { const v = !newsOn; setNewsOn(v); try { localStorage.setItem(NEWS_ON_KEY, v ? "1" : "0"); } catch {} };
   const quoteText = quote?.items?.[0]?.title || "";
   const cover = issue?.cover, photo = issue?.photo, fact = issue?.fact;
   const refresh = () => { invalidate("insp:issue:"); cachedGet(issueKey, () => inspirationToday(subs ?? []), { force: true }).then(setIssue).catch(() => {}); };
@@ -496,10 +504,10 @@ export function InspirationCard({ lowMood = false }: { lowMood?: boolean }) {
     <>
     <section className="mag card !p-0 overflow-hidden">
       <div className="flex items-baseline gap-2 px-4 pt-3.5 pb-2.5">
-        <span className="mag-serif text-[17px] font-black tracking-wider text-paper-ink">今日灵感</span>
+        <span className="mag-serif text-[17px] font-black tracking-wider text-paper-ink">今日专栏</span>
         {!!issue?.no && <span className="text-[11px] text-paper-ink3">第 {issue.no} 期 · 小麦编</span>}
         <span className="flex-1" />
-        <button type="button" onClick={() => setPlaza(true)} className="text-xs text-paper-ink3 hover:text-paper-ink">栏目 ⚙</button>
+        <button type="button" onClick={() => setPlaza(true)} className="text-xs text-paper-ink3 hover:text-paper-ink">专栏 ⚙</button>
       </div>
 
       {issue === null ? (
@@ -519,7 +527,7 @@ export function InspirationCard({ lowMood = false }: { lowMood?: boolean }) {
         <div className="px-4 pb-3 text-center">
           <Xiaomai mood="thinking" size={48} className="mx-auto" />
           <p className="text-sm text-paper-ink2 mt-1.5">小麦正在编今天这一期，过一会儿再来</p>
-          <button type="button" onClick={() => nav("/channels")} className="text-xs text-paper-accent mt-1">先去栏目里看看 ›</button>
+          <button type="button" onClick={() => nav("/channels")} className="text-xs text-paper-accent mt-1">先去专栏里看看 ›</button>
         </div>
       )}
       {cover && issue?.why && (
@@ -549,40 +557,14 @@ export function InspirationCard({ lowMood = false }: { lowMood?: boolean }) {
       <div className="flex items-center px-4 pb-3.5 pt-1 text-xs text-paper-ink3">
         <button type="button" onClick={refresh} className="tap-area hover:text-paper-ink">换一期看看</button>
         <span className="flex-1" />
-        <button type="button" onClick={() => nav("/channels")} className="tap-area font-bold text-paper-accent">全部栏目 ›</button>
+        <button type="button" onClick={() => nav("/channels")} className="tap-area font-bold text-paper-accent">全部专栏 ›</button>
       </div>
     </section>
 
-    {/* 📰 新闻：不进这一期，卡片外单独一行；默认不开，在「栏目 ⚙」里打开 */}
-    {newsOn && !lowMood && (news?.items?.length ?? 0) > 0 && (
-      <div className="card !py-0 overflow-hidden">
-        <button type="button" onClick={() => setNewsList((v) => !v)} className="w-full flex items-center px-4 py-3 text-[13px] text-paper-ink2">
-          <span className="flex-1 text-left">📰 今天世界发生了 {Math.min(3, news!.items.length)} 件事</span><span>{newsList ? "收起" : "›"}</span>
-        </button>
-        {newsList && (
-          <ul className="border-t border-paper-line">
-            {news!.items.slice(0, 3).map((n) => (
-              <li key={n.id || n.title}><button type="button" onClick={() => { setNewsItem(n); trackNews(n.id, "open"); }} className="w-full text-left px-4 py-2.5 text-[14px] text-paper-ink border-b border-paper-line/60 last:border-0 line-clamp-2">{n.title}</button></li>
-            ))}
-            <li><button type="button" onClick={() => nav("/news?channel=news")} className="w-full px-4 py-2.5 text-xs text-paper-accent text-left">全部新闻 ›</button></li>
-          </ul>
-        )}
-      </div>
-    )}
-
     {open && <ItemSheet id={open} onClose={() => setOpen(null)} onChanged={() => { invalidate("channels:"); }} />}
-    <NewsDetailSheet label="📰 新闻" item={newsItem} open={!!newsItem} onClose={() => setNewsItem(null)}
-      onWrite={(n, extra) => {
-        setNewsItem(null); trackNews(n.id, "write");
-        const lines = [`今天看到一条新闻：${n.full || n.title}`, ...(extra?.points ?? []).map((p) => `· ${p}`)];
-        if (n.link) lines.push(`（原文：${n.link}）`);
-        lines.push("", extra?.question || "我的看法：");
-        openEditorWith(nav, { title: `📰 ${n.title.length > 18 ? n.title.slice(0, 18) + "…" : n.title}`, body: lines.join("\n"), tags: ["看点", n.tag || "社会"] });
-      }} />
-
-    <Modal open={plaza} onClose={() => setPlaza(false)} size="sm" title="这一期从哪些栏目里挑" scrollable>
+    <Modal open={plaza} onClose={() => setPlaza(false)} size="sm" title="这一期从哪些专栏里挑" scrollable>
       <div className="px-5 pt-3 pb-5">
-        <p className="text-xs text-paper-ink2 mb-3">小麦每天从你选的栏目里挑一篇主文、一张图和一个小知识，至少留一个。</p>
+        <p className="text-xs text-paper-ink2 mb-3">小麦每天从你选的专栏里挑一篇主文、一张图和一个小知识，至少留一个。</p>
         <ul className="space-y-2">
           {(list ?? []).map((c) => {
             const on = effSubs.includes(c.key);
@@ -590,7 +572,7 @@ export function InspirationCard({ lowMood = false }: { lowMood?: boolean }) {
               <li key={c.key}>
                 <button type="button" onClick={() => {
                   const next = on ? effSubs.filter((x) => x !== c.key) : [...effSubs, c.key];
-                  if (!next.length) { toast("至少留一个栏目吧", "error"); return; }
+                  if (!next.length) { toast("至少留一个专栏吧", "error"); return; }
                   saveSubs(next);
                 }} className={`w-full flex items-start gap-3 text-left px-3 py-2.5 rounded-2xl border transition ${on ? "border-paper-accent/40 bg-paper-accent/5" : "border-paper-line/70 bg-paper-card hover:bg-paper-surface"}`}>
                   <span className="text-xl shrink-0">{c.icon}</span>
@@ -604,11 +586,7 @@ export function InspirationCard({ lowMood = false }: { lowMood?: boolean }) {
             );
           })}
         </ul>
-        <button type="button" onClick={toggleNews} className="mt-4 w-full flex items-center gap-3 text-left px-3 py-2.5 rounded-2xl border border-paper-line/70">
-          <span className="text-xl">📰</span>
-          <span className="flex-1"><span className="block text-sm font-medium text-paper-ink">新闻</span><span className="block text-xs text-paper-ink2">不进这一期，只在卡片下面显示一行</span></span>
-          <span className={`w-9 h-5 rounded-full relative transition ${newsOn ? "bg-paper-accent" : "bg-paper-line"}`}><span className={`absolute top-0.5 w-4 h-4 rounded-full bg-white transition-all ${newsOn ? "left-[18px]" : "left-0.5"}`} /></span>
-        </button>
+
       </div>
     </Modal>
     </>

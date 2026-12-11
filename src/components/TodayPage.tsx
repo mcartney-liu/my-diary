@@ -16,6 +16,7 @@ import { useIsPc } from "../layoutMode";
 import KbGrowthCard from "./KbGrowthCard";
 import WeeklyLetterCard from "./WeeklyLetterCard";
 import { InspirationCard } from "./ChannelsPage";
+import ChannelStream from "./ChannelStream";
 import { openEditorWith } from "../newsMeta";
 import WriteSheet from "./WriteSheet";
 import OnboardingWizard from "./OnboardingWizard";
@@ -550,6 +551,8 @@ export default function TodayPage({ diaries }: Props) {
 
         {/* ✨ 今日灵感：一个入口，频道 = 今天的流 → 官方库 → 我的库（见 docs/channel-official-kb-design.md）*/}
         {!isNewUser && <InspirationCard lowMood={lowMood} />}
+        {/* 📡 频道：原来的 7 个频道原样保留（随手翻、原文充实）；好文章会被小麦升进上面的专栏 */}
+        {!isNewUser && <ChannelStream lowMood={lowMood} interests={profile?.interests || ""} today={today} yesterday={yesterday} />}
 
         {/* 想不起哪天的事？问问小麦 */}
         {!isNewUser && (

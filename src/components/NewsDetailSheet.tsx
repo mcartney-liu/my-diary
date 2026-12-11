@@ -9,7 +9,7 @@ import { newsDetail, trackNews, type NewsItem } from "../api";
 const detailCache = new Map<string, { points: string[]; relate: string; question: string }>();
 
 export default function NewsDetailSheet({
-  item, open, onClose, onWrite, label, onHide,
+  item, open, onClose, onWrite, label, onHide, promotedTo, onOpenColumn,
 }: {
   item: NewsItem | null;
   open: boolean;
@@ -20,6 +20,9 @@ export default function NewsDetailSheet({
   label?: string;
   /** 写写看法：带上新闻、要点和小麦的问题去写日记 */
   onWrite: (item: NewsItem, extra: { points: string[]; question: string }) => void;
+  /** 这条已被小麦升进专栏：专栏条目 id（点了打开杂志版文章页） */
+  promotedTo?: string;
+  onOpenColumn?: (columnItemId: string) => void;
 }) {
   const key = item ? (item.full || item.title) : "";
   const [data, setData] = useState<{ points: string[]; relate: string; question: string } | null>(null);
@@ -59,6 +62,10 @@ export default function NewsDetailSheet({
     <Modal open={open && !collecting} onClose={onClose} size="md" scrollable
       title={<span className="text-xs font-normal text-paper-ink3">{label || "📰 今日灵感"}{item.source ? ` · ${item.source}` : ""}</span>}
       footer={
+        <div>
+        {promotedTo && onOpenColumn && (
+          <button type="button" onClick={() => onOpenColumn(promotedTo)} className="w-full text-left px-5 pt-3 text-xs text-paper-accent">📚 这篇已收进专栏，有小麦导读 · 去看杂志版 ›</button>
+        )}
         <div className="flex items-center gap-2 px-5 py-3">
           {item.link && (
             <a href={item.link} target="_blank" rel="noopener noreferrer" className="btn-secondary flex-1 justify-center text-center !h-10 !px-2">看原文 ›</a>
@@ -71,6 +78,7 @@ export default function NewsDetailSheet({
             onClick={() => onWrite(item, { points: data?.points || [], question: data?.question || "" })}>
             💬 写写看法
           </button>
+        </div>
         </div>
       }
     >
