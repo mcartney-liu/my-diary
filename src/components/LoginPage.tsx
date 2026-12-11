@@ -50,18 +50,28 @@ export default function LoginPage() {
       setTurnstileReady(true);
       return;
     }
+    // onload 触发后 SDK 脚本已执行，但 turnstile 全局对象可能还需一帧初始化
+    // 直接 setTimeout 100ms 等，不调 turnstile.ready()——Cloudflare 自己说 ready()
+    // 在 SDK 刚加载完就调会丢 callback（"would break if called before onload"）
+    const markReady = () => {
+      let waited = 0;
+      const tryReady = () => {
+        if (window.turnstile) { setTurnstileReady(true); return; }
+        waited += 50;
+        if (waited < 2000) setTimeout(tryReady, 50);
+      };
+      setTimeout(tryReady, 100);
+    };
     const existing = document.querySelector<HTMLScriptElement>(`script[src^="${TURNSTILE_SDK_URL}"]`);
     if (existing) {
-      existing.addEventListener("load", () => {
-        window.turnstile?.ready(() => setTurnstileReady(true));
-      });
+      existing.addEventListener("load", markReady, { once: true });
       return;
     }
     const s = document.createElement("script");
     s.src = TURNSTILE_SDK_URL;
     s.async = true;
     s.defer = true;
-    s.onload = () => window.turnstile?.ready(() => setTurnstileReady(true));
+    s.onload = markReady;
     document.head.appendChild(s);
   }, [mode]);
 
