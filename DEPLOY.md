@@ -412,11 +412,18 @@ database_id = "fb45cce8-c051-4f20-a560-ea2dc3cadb26"
 
 ```powershell
 # === 前端（⚠️ Pages 未绑 Git，必须手动三步）===
-npm run build                                           # 构建 dist/
+# 生产前端（读 .env.production，VITE_TURNSTILE_SITE_KEY=0x4AAAAAAGqHQ4G8xWuxRIUL）
+npm run build
 cd workers && npx wrangler pages functions build ../functions --outdir ../dist/_worker && cd ..
 Copy-Item "dist/_worker/index.js" "dist/_worker.js" -Force
-cd workers && npx wrangler pages deploy ../dist --project-name mydiary-web-dev && cd ..   # 推测试前端
-cd workers && npx wrangler pages deploy ../dist --project-name mydiary-web && cd ..       # 推生产前端
+cd workers && npx wrangler pages deploy ../dist --project-name mydiary-web && cd ..
+
+# 测试前端（必须 --mode development，读 .env，VITE_TURNSTILE_SITE_KEY=1x00000000000000000000AA）
+# 错误用 npm run build 会把 Prod 的 0x4AAAA sitekey 打进去，pages.dev 不在 Turnstile 白名单 → 验证框静默不渲染！
+npm run build:dev
+cd workers && npx wrangler pages functions build ../functions --outdir ../dist/_worker && cd ..
+Copy-Item "dist/_worker/index.js" "dist/_worker.js" -Force
+cd workers && npx wrangler pages deploy ../dist --project-name mydiary-web-dev && cd ..
 
 # === 后端 workers/ ===
 cd workers
