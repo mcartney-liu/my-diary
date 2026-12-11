@@ -110,6 +110,8 @@ export default {
       ctx.waitUntil(purgeNewsPool(env));
       // 今日灵感：后台把各频道准备好（用户打开时直接读，不用等抓来源和 AI）
       ctx.waitUntil(refreshAllNewsChannels(env).catch(e => console.error('[cron] news refresh fail:', e.message)));
+      // auth guard 过期数据清理（auth_rate_limits 超 1 天 / auth_send_stats 超 30 天）
+      ctx.waitUntil(purgeAuthGuardTables(env));
     }
   },
   async fetch(request, env, ctx) {
@@ -421,26 +423,197 @@ async function sendEmail(env, to, subject, htmlBody, textBody) {
   return { ok: true };
 }
 
-// POST /api/auth/send-code — 生成验证码 + 发邮件
+// ====== 验证码发送防护：Turnstile + D1 限流 + 全局熔断 ======
+
+// Turnstile 校验（Cloudflare 人机验证）
+// 环境变量 TURNSTILE_SECRET 来自 wrangler secret put（prod / dev 分开），
+// 没配时跳过——但仅限本地 wrangler dev 或测试环境；
+// 正式环境必须配，否则任何人/爬虫都能过。
+async function verifyTurnstileToken(env, token, remoteIP) {
+  if (!env.TURNSTILE_SECRET) {
+    // 没配 secret → 跳过（dev 本地/测试用），但记录一条 warning
+    console.warn("[send-code] TURNSTILE_SECRET not configured, skipping challenge");
+    return { ok: true };
+  }
+  if (!token) return { ok: false, error: "CAPTCHA_REQUIRED" };
+  try {
+    const res = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        secret: env.TURNSTILE_SECRET,
+        response: token,
+        remoteip: remoteIP,
+      }),
+    });
+    const data = await res.json();
+    if (data.success) return { ok: true };
+    // Turnstile 的 error-codes 参考：https://developers.cloudflare.com/turnstile/reference/error-codes/
+    const codes = (data["error-codes"] || []).join(",");
+    return { ok: false, error: "CAPTCHA_FAILED", detail: codes };
+  } catch (e) {
+    console.error("[turnstile] fetch error:", e.message);
+    return { ok: false, error: "CAPTCHA_ERROR" };
+  }
+}
+
+// D1 限流：同 scope + window 内 count 是否超 limit
+// windowSec 建议：IP 1 分钟=60，邮箱 10 分钟=600，IP 日窗口=86400
+async function checkD1RateLimit(env, scope, key, limit, windowSec) {
+  const now = Math.floor(Date.now() / 1000);
+  const bucket = Math.floor(now / windowSec) * windowSec;
+  const row = await env.DB.prepare(
+    "SELECT count FROM auth_rate_limits WHERE scope = ? AND window_start = ? AND key = ?"
+  ).bind(scope, bucket, key).first();
+  const cur = row ? row.count : 0;
+  if (cur >= limit) return { ok: false, current: cur, limit, reset: bucket + windowSec };
+  return { ok: true, current: cur };
+}
+async function bumpD1RateLimit(env, scope, key, windowSec) {
+  const now = Math.floor(Date.now() / 1000);
+  const bucket = Math.floor(now / windowSec) * windowSec;
+  await env.DB.prepare(
+    `INSERT INTO auth_rate_limits (key, scope, window_start, count)
+     VALUES (?, ?, ?, 1)
+     ON CONFLICT(key) DO UPDATE SET count = count + 1`
+  ).bind(key, scope, bucket).run();
+}
+
+// 全局熔断：今日发送量是否超过 SEND_CODE_DAILY_MAX
+async function checkCircuitBreaker(env) {
+  const today = new Date().toISOString().slice(0, 10); // YYYY-MM-DD UTC
+  const row = await env.DB.prepare(
+    "SELECT total FROM auth_send_stats WHERE stat_date = ?"
+  ).bind(today).first();
+  const total = row ? row.total : 0;
+  const max = parseInt(env.SEND_CODE_DAILY_MAX || "300", 10);
+  if (total >= max) return { open: true, total, max };
+  return { open: false, total, max };
+}
+async function bumpCircuitBreaker(env) {
+  const today = new Date().toISOString().slice(0, 10);
+  const now = Math.floor(Date.now() / 1000);
+  await env.DB.prepare(
+    `INSERT INTO auth_send_stats (stat_date, total, updated_at) VALUES (?, 1, ?)
+     ON CONFLICT(stat_date) DO UPDATE SET total = total + 1, updated_at = ?`
+  ).bind(today, now, now).run();
+}
+
+// 确保 auth_rate_limits / auth_send_stats 存在（Worker 首次调用自动建，D1 free tier 零成本）
+// 注：Cloudflare D1 的 DB.exec() 不保证支持多语句，分开执行
+async function ensureAuthGuardTables(env) {
+  const tryCreate = async (sql) => {
+    try { await env.DB.exec(sql); } catch {}
+  };
+  await tryCreate(`CREATE TABLE IF NOT EXISTS auth_rate_limits (
+    key TEXT PRIMARY KEY,
+    scope TEXT NOT NULL CHECK(scope IN ('ip','email')),
+    window_start INTEGER NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0
+  )`);
+  await tryCreate(`CREATE TABLE IF NOT EXISTS auth_send_stats (
+    stat_date TEXT PRIMARY KEY,
+    total INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL
+  )`);
+  // window_start 索引（每小时 cron 清理过期桶用）
+  await tryCreate(`CREATE INDEX IF NOT EXISTS idx_auth_rl_window ON auth_rate_limits(window_start)`);
+}
+
+// 每小时 cron 清理 auth guard 过期数据：
+//   auth_rate_limits：window_start < now - 86400（超过一天的滑动窗口桶全清）
+//   auth_send_stats：保留最近 30 天，之前全删（熔断只关心今日）
+async function purgeAuthGuardTables(env) {
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    const dayAgo = now - 86400;
+    const date30d = new Date(now - 30 * 86400 * 1000).toISOString().slice(0, 10);
+    await env.DB.prepare("DELETE FROM auth_rate_limits WHERE window_start < ?").bind(dayAgo).run();
+    await env.DB.prepare("DELETE FROM auth_send_stats WHERE stat_date < ?").bind(date30d).run();
+  } catch (e) {
+    console.warn("[cron] purge auth guard fail:", e.message);
+  }
+}
+
+// POST /api/auth/send-code — 生成验证码 + 发邮件（含完整防护）
+// 顺序：Turnstile 校验 → IP/邮箱限流 → 全局熔断 → 已注册检查 → 生成码写 KV → 发邮件
 async function handleSendCode(request, env) {
-  const { email } = await readBody(request);
+  // 确保 D1 防护表存在（Worker 首次调用时自启动，后续走索引很快）
+  await ensureAuthGuardTables(env);
+
+  const body = await readBody(request);
+  const { email, turnstile_token } = body || {};
+
+  // 0) 邮箱格式校验
   if (!email || !EMAIL_RE.test(email)) return json({ error: "邮箱格式不对" }, 400);
 
+  // 1) Turnstile 人机验证（没配 secret 时跳过，dev 调试用）
+  const remoteIP = request.headers.get("cf-connecting-ip") || "unknown";
+  const tRes = await verifyTurnstileToken(env, turnstile_token, remoteIP);
+  if (!tRes.ok) {
+    if (tRes.error === "CAPTCHA_REQUIRED" || tRes.error === "CAPTCHA_FAILED") {
+      return json({ error: "验证没通过，刷新页面再试" }, 403);
+    }
+    return json({ error: "服务暂时不可用，请稍后再试" }, 503);
+  }
+
+  // 2) D1 限流：同 IP 1 分钟 ≤ 3 次
+  const ip1m = `ip:1m:${remoteIP}`;
+  const r1 = await checkD1RateLimit(env, "ip", ip1m, 3, 60);
+  if (!r1.ok) return json({ error: "发得太频繁了，过一会儿再试" }, 429);
+
+  // 2b) D1 限流：同 IP 每天 ≤ 20 次
+  const ipDay = `ip:day:${remoteIP}`;
+  const r1d = await checkD1RateLimit(env, "ip", ipDay, 20, 86400);
+  if (!r1d.ok) return json({ error: "今天尝试次数太多，明天再试吧" }, 429);
+
+  // 2c) D1 限流：同邮箱 10 分钟 ≤ 3 次
+  const emKey = `email:10m:${email}`;
+  const r2 = await checkD1RateLimit(env, "email", emKey, 3, 600);
+  if (!r2.ok) return json({ error: "这个邮箱验证码发送太频繁，请 10 分钟后再试" }, 429);
+
+  // 3) 全局熔断：今日发送量超 SEND_CODE_DAILY_MAX
+  const cb = await checkCircuitBreaker(env);
+  if (cb.open) {
+    try { await logActivity(env, null, "auth_SEND_CODE_CIRCUIT_OPEN", { total: cb.total, max: cb.max }); } catch {}
+    return json({ error: "今天注册的人太多啦，请明天再来试试" }, 429);
+  }
+
+  // 4) 已注册检查
   const existing = await env.DB.prepare("SELECT id FROM users WHERE email = ?").bind(email).first();
   if (existing) return json({ error: "这个邮箱已经注册过了" }, 409);
 
+  // 5) 生成验证码 + KV.put
   const code = String(Math.floor(100000 + Math.random() * 900000));
   const kv = getVerifyKV(env);
   if (!kv) return json({ error: "验证码服务未配置" }, 503);
-
   await kv.put(`code:${email}`, code, { expirationTtl: 300 }); // 5 分钟
 
+  // 6) 发邮件（只有走到这一步才写限流计数和熔断计数）
   const { html, text } = buildVerifyEmail(code);
   const subject = "【我的日记】注册验证码";
+  let sendOk = false;
   try {
     await sendEmail(env, email, subject, html, text);
+    sendOk = true;
   } catch (e) {
     return json({ error: `邮件发送失败：${e.message || e}` }, 500);
+  }
+
+  // 7) 发送成功 → 递增限流计数 + 熔断计数
+  //    全部包在 try/catch 里——D1 写失败不影响用户（验证码已经发出去了）
+  if (sendOk) {
+    try {
+      await Promise.all([
+        bumpD1RateLimit(env, "ip", ip1m, 60),
+        bumpD1RateLimit(env, "ip", ipDay, 86400),
+        bumpD1RateLimit(env, "email", emKey, 600),
+        bumpCircuitBreaker(env),
+      ]);
+    } catch (e) {
+      console.error("[send-code] bump counters failed (non-fatal):", e.message);
+      try { await logActivity(env, null, "auth_SEND_CODE_BUMP_FAIL", { email, ip: remoteIP, error: e.message }); } catch {}
+    }
   }
 
   return json({ ok: true, dev_code: env.RESEND_API_KEY ? null : code });
