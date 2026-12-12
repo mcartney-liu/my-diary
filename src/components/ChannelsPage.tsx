@@ -119,7 +119,7 @@ export function ChannelFeed() {
         )}
         {hero && (
           <button type="button" onClick={() => setSp({ item: hero.id }, { replace: true })} className="block w-full text-left mt-4">
-            <span className={`block h-48 md:h-64 rounded-2xl overflow-hidden bg-gradient-to-br ${gradOf(hero.id)}`}>{hero.image && <SafeImg src={hero.image} className="w-full h-full object-cover" />}</span>
+            <span className={`block h-48 md:h-64 rounded-2xl overflow-hidden bg-gradient-to-br ${gradOf(hero.id)}`}>{hero.image && <SafeImg eager src={hero.image} className="w-full h-full object-cover" />}</span>
             <span className="block mag-serif text-[20px] md:text-[24px] font-black leading-snug text-paper-ink mt-3">{hero.title}</span>
             {(hero.one_line) && <span className="block text-[13px] text-paper-ink2 leading-relaxed mt-1">{hero.one_line}</span>}
             <span className="block text-[11px] text-paper-ink3 mt-1.5">{metaLine(hero)}</span>
@@ -206,7 +206,7 @@ export function ItemSheet({ id, onClose, onChanged }: { id: string; onClose: () 
         {!it ? <div className="p-8"><div className="skeleton h-56 rounded-2xl" /><div className="skeleton h-6 rounded mt-4 w-2/3" /></div> : (
           <div>
             <div className={`relative h-64 md:h-80 bg-gradient-to-br ${gradOf(it.id)}`}>
-              {it.image && <SafeImg src={it.image} className="absolute inset-0 w-full h-full object-cover" />}
+              {it.image && <SafeImg eager src={it.image} className="absolute inset-0 w-full h-full object-cover" />}
               <button type="button" onClick={onClose} aria-label="关闭" className="absolute left-3 top-3 w-9 h-9 rounded-full bg-white/85 text-paper-ink text-lg">‹</button>
             </div>
             <div className="relative -mt-6 bg-paper-card rounded-t-3xl px-5 md:px-8 pt-5">
@@ -477,6 +477,15 @@ export default ChannelsHome;
 //   不放频道标签和列表；栏目在「全部栏目」里。新闻在卡片外单独一行，默认不开
 const SUBS_KEY = "mydiary.insp.subs";
 type Issue = Awaited<ReturnType<typeof inspirationToday>>;
+// 本机记住每一期（只留当天的；第二天打开先显示昨天那期，后台换成今天的）
+function readIssueLocal(k: string): Issue | null {
+  try { const v = JSON.parse(localStorage.getItem("mydiary.issue.v1") || "null"); return v && v.k === k ? v.d : null; } catch { return null; }
+}
+function saveIssueLocal(k: string, d: Issue) {
+  try { if (d?.cover) localStorage.setItem("mydiary.issue.v1", JSON.stringify({ k, d })); } catch {}
+  // 预热图片：浏览器先下载，卡片渲染时直接用缓存
+  for (const u of [d?.cover?.image, d?.photo?.image]) if (u) { const im = new Image(); im.referrerPolicy = "no-referrer"; im.src = u; }
+}
 // lowMood 暂时不影响专栏（专栏本来就偏轻松、生活向）；保留参数，方便以后按心情换封面
 export function InspirationCard(_props: { lowMood?: boolean }) {
   const nav = useNavigate();
@@ -484,7 +493,8 @@ export function InspirationCard(_props: { lowMood?: boolean }) {
   const [subs, setSubs] = useState<string[] | null>(() => { try { const v = JSON.parse(localStorage.getItem(SUBS_KEY) || "null"); return Array.isArray(v) ? v : null; } catch { return null; } });
   const subsKey = (subs ?? []).join(",");
   const issueKey = "insp:issue:" + subsKey;
-  const [issue, setIssue] = useState<Issue | null>(() => peek<Issue>(issueKey) ?? null);
+  // 秒开：先用本机记住的上一期（和频道一样），后台再拉新的；图片也立刻开始加载
+  const [issue, setIssue] = useState<Issue | null>(() => peek<Issue>(issueKey) ?? readIssueLocal(issueKey));
   const [quote, setQuote] = useState<NewsData | null>(() => readNewsLocal("quote"));
   const [open, setOpen] = useState<string | null>(null);
   const [plaza, setPlaza] = useState(false);
@@ -492,8 +502,11 @@ export function InspirationCard(_props: { lowMood?: boolean }) {
   useEffect(() => { cachedGet("channels:list", listChannels, { ttl: 5 * 60_000 }).then((r) => setList(r.channels)).catch(() => setList([])); }, []);
   useEffect(() => { fetchNews("quote").then(setQuote).catch(() => {}); }, []);
   useEffect(() => {
-    setIssue(peek<Issue>(issueKey) ?? null);
-    cachedGet(issueKey, () => inspirationToday(subs ?? []), { ttl: 10 * 60_000 }).then(setIssue).catch(() => setIssue({ no: 0, day: "", degraded: true, cover: null, photo: null, fact: null, why: "" }));
+    const local = peek<Issue>(issueKey) ?? readIssueLocal(issueKey);
+    setIssue(local);
+    cachedGet(issueKey, () => inspirationToday(subs ?? []), { ttl: 10 * 60_000 })
+      .then((r) => { setIssue(r); saveIssueLocal(issueKey, r); })
+      .catch(() => { if (!local) setIssue({ no: 0, day: "", degraded: true, cover: null, photo: null, fact: null, why: "" }); });
   }, [issueKey]);
 
   const effSubs = subs ?? (list ?? []).map((c) => c.key);
@@ -516,7 +529,7 @@ export function InspirationCard(_props: { lowMood?: boolean }) {
         <div className="px-4 pb-4"><div className="skeleton h-52 rounded-xl" /><div className="skeleton h-6 rounded mt-3 w-3/4" /><div className="skeleton h-4 rounded mt-2" /></div>
       ) : cover ? (
         <button type="button" onClick={() => setOpen(cover.id)} className="block w-full text-left">
-          <span className={`block h-52 md:h-64 bg-gradient-to-br ${gradOf(cover.id)}`}><SafeImg src={cover.image} className="w-full h-full object-cover" /></span>
+          <span className={`block h-52 md:h-64 bg-gradient-to-br ${gradOf(cover.id)}`}><SafeImg eager src={cover.image} className="w-full h-full object-cover" /></span>
           <span className="block px-4 pt-3.5">
             <span className="block text-[11px] font-bold tracking-wide text-paper-accent">
               {cover.channel_name}<span className="font-normal text-paper-ink3"> · 读 {cover.read_mins} 分钟{cover.lang === "en" ? ` · 译自 ${cover.source}` : ` · ${cover.source}`}</span>
@@ -541,7 +554,7 @@ export function InspirationCard(_props: { lowMood?: boolean }) {
           {photo ? (
             <button type="button" onClick={() => setOpen(photo.id)} className="p-3.5 text-left min-w-0">
               <span className="block text-[11px] font-bold tracking-wide text-paper-ink3">今日一图</span>
-              <span className={`block h-24 rounded-xl overflow-hidden mt-2 bg-gradient-to-br ${gradOf(photo.id)}`}><SafeImg src={photo.image} className="w-full h-full object-cover" /></span>
+              <span className={`block h-24 rounded-xl overflow-hidden mt-2 bg-gradient-to-br ${gradOf(photo.id)}`}><SafeImg eager src={photo.image} className="w-full h-full object-cover" /></span>
               <span className="block text-xs text-paper-ink2 mt-1.5 leading-snug line-clamp-2">{photo.title}</span>
             </button>
           ) : <span />}

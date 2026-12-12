@@ -175,7 +175,8 @@ async function fetchUnsplash(env) {
     id: 'u' + p.id,
     title: String(p.alt_description || p.description || 'Untitled').slice(0, 120),
     link: (p.links?.html || '') + (p.links?.html?.includes('?') ? '&' : '?') + utm,
-    image: p.urls?.regular || '',
+    // Unsplash 支持 imgix 参数：限宽 1200、自动 webp、质量 75，比 regular 原图小很多、加载快
+    image: p.urls?.raw ? `${p.urls.raw}&w=1200&q=75&auto=format&fit=max` : (p.urls?.regular || ''),
     credit: p.user?.name || '',
     creditUrl: (p.user?.links?.html || '') + '?' + utm,
     download: p.links?.download_location || '',

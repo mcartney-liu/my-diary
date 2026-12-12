@@ -541,6 +541,8 @@ export default function TodayPage({ diaries }: Props) {
 
         {/* 「这一周」已搬到「回忆 → 按时间」最上面（信息架构第 2 批） */}
 
+        {/* 💻 电脑版：专栏放左边宽栏（杂志封面需要宽度），右栏只放频道等窄卡，两栏高度接近、不再下面一大片空白 */}
+        {isPc && !isNewUser && <InspirationCard lowMood={lowMood} />}
         </div>
         <aside className={`space-y-4 min-w-0 ${isPc ? "sticky top-4" : ""}`}>
         {/* 🌾 小麦这几天帮你做了什么：新认识、整理好、收藏、记住了、里程碑……（没有动态就不显示） */}
@@ -550,7 +552,7 @@ export default function TodayPage({ diaries }: Props) {
         {!isNewUser && <KbGrowthCard />}
 
         {/* ✨ 今日灵感：一个入口，频道 = 今天的流 → 官方库 → 我的库（见 docs/channel-official-kb-design.md）*/}
-        {!isNewUser && <InspirationCard lowMood={lowMood} />}
+        {!isPc && !isNewUser && <InspirationCard lowMood={lowMood} />}
         {/* 📡 频道：原来的 7 个频道原样保留（随手翻、原文充实）；好文章会被小麦升进上面的专栏 */}
         {!isNewUser && <ChannelStream lowMood={lowMood} interests={profile?.interests || ""} today={today} yesterday={yesterday} />}
 
